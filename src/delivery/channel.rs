@@ -323,15 +323,15 @@ mod tests {
     #[test]
     fn response_maps_outcomes() {
         let applied = ApplyResponse::from_outcome(&ApplyOutcome::Applied {
-            change_id: "chg-1".into(),
+            change_id: "chg-01a1d0a5-775e-7500-8820-f61c6410431f".into(),
             commit_sha: "abc".into(),
             tree_hash: "sha256:t".into(),
-            journal_path: "_intent/chg-1.yaml".into(),
+            journal_path: "_intent/chg-01a1d0a5-775e-7500-8820-f61c6410431f.yaml".into(),
             warnings: vec!["note".into()],
         });
         assert_eq!(applied.status, "applied");
         let noop = ApplyResponse::from_outcome(&ApplyOutcome::Noop {
-            change_id: "chg-1".into(),
+            change_id: "chg-01a1d0a5-775e-7500-8820-f61c6410431f".into(),
         });
         assert_eq!(noop.status, "noop");
         assert!(expect_applied(&applied).is_ok());

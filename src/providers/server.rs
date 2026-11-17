@@ -539,6 +539,13 @@ impl EnvironmentBackend for LinuxServerBackend {
                     &sc_path,
                     crate::storage::local_storageclass_yaml(crate::storage::DATA_ROOT),
                 )?;
+                // Provisioner owning amiterra-local volumes (k3s local-storage
+                // stays disabled; the platform owns its data-root path).
+                let prov_path = manifests.join("amiterra-local-path-provisioner.yaml");
+                fs::write(
+                    &prov_path,
+                    crate::storage::local_path_provisioner_yaml(crate::storage::DATA_ROOT),
+                )?;
             }
             s_st.success("Data root ready (tier s0 shared-root until dedicated disk)");
         }
@@ -1359,8 +1366,17 @@ const NODE_READY_TIMEOUT_SECS: u64 = 300;
 fn wait_for_node_readiness(timeout_secs: u64) -> Result<()> {
     let start = std::time::Instant::now();
     while start.elapsed().as_secs() < timeout_secs {
+        // --request-timeout is mandatory: a wedged apiserver connection would
+        // otherwise hang `kubectl output()` forever and turn this bounded loop
+        // into an unbounded one (regression found by e2e 04-uninstall-rejoin).
         let out = Command::new("k3s")
-            .args(["kubectl", "get", "nodes", "--no-headers"])
+            .args([
+                "kubectl",
+                "--request-timeout=5s",
+                "get",
+                "nodes",
+                "--no-headers",
+            ])
             .output();
         if let Ok(o) = out {
             // STATUS is the second whitespace-separated column; `NotReady`

@@ -30,9 +30,9 @@ pub enum TopologyCommand {
         /// Topology document
         #[arg(short = 'f', long)]
         file: PathBuf,
-        /// Catalog directory of passport YAML files
+        /// Catalog directory of passport YAML files (default: local catalog cache)
         #[arg(long)]
-        catalog: PathBuf,
+        catalog: Option<PathBuf>,
         /// Machine-readable JSON report
         #[arg(long)]
         json: bool,
@@ -42,9 +42,9 @@ pub enum TopologyCommand {
         /// Topology document
         #[arg(short = 'f', long)]
         file: PathBuf,
-        /// Catalog directory of passport YAML files
+        /// Catalog directory of passport YAML files (default: local catalog cache)
         #[arg(long)]
-        catalog: PathBuf,
+        catalog: Option<PathBuf>,
         /// Also print every compiled file
         #[arg(long)]
         full: bool,
@@ -63,9 +63,9 @@ pub struct ApplyArgs {
     /// Topology document to deliver
     #[arg(short = 'f', long)]
     pub file: PathBuf,
-    /// Catalog directory of passport YAML files
+    /// Catalog directory of passport YAML files (default: local catalog cache)
     #[arg(long)]
-    pub catalog: PathBuf,
+    pub catalog: Option<PathBuf>,
     /// Skip the interactive confirmation (tree_hash is still verified)
     #[arg(short = 'y', long)]
     pub yes: bool,
@@ -86,15 +86,28 @@ pub struct Catalog {
 /// Load every passport YAML in `dir` (recursive). Each document must parse as
 /// a ComponentPassport — a broken catalog entry is a hard error, never a
 /// silent skip (fail-fast, same as the API door).
+///
+/// Layout (GR-CAT-001): passports live under `passports/<publisher>/<id>/`;
+/// `meta/` is registry state, never passport content. A flat catalog dir is
+/// still accepted (transitional) as long as it holds no `meta/` tree.
 pub fn load_catalog(dir: &Path) -> Result<Catalog> {
     if !dir.is_dir() {
         bail!("catalog directory not found: {}", dir.display());
     }
+    let root = if dir.join("passports").is_dir() {
+        dir.join("passports")
+    } else {
+        dir.to_path_buf()
+    };
     let mut index = PassportIndex::new();
     let mut slots = std::collections::BTreeMap::new();
-    let mut files: Vec<PathBuf> = walkdir_files(dir);
+    let mut files: Vec<PathBuf> = walkdir_files(&root);
     files.sort();
     for path in files {
+        // Skip catalog bookkeeping (provenance marker), not passports.
+        if path.file_name().and_then(|n| n.to_str()) == Some("source.yaml") {
+            continue;
+        }
         let raw =
             std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
         index
@@ -156,7 +169,7 @@ fn print_report(report: &amispec_validate::Report) {
 pub fn handle_topology(args: TopologyArgs) -> Result<()> {
     match args.command.unwrap_or(TopologyCommand::Validate {
         file: PathBuf::new(),
-        catalog: PathBuf::new(),
+        catalog: None,
         json: false,
     }) {
         TopologyCommand::Validate {
@@ -165,7 +178,7 @@ pub fn handle_topology(args: TopologyArgs) -> Result<()> {
             json,
         } => {
             let raw = read_topology(&file)?;
-            let cat = load_catalog(&catalog)?;
+            let cat = load_catalog(&crate::catalog::resolve_catalog(catalog)?)?;
             let report = validate_document(&file.display().to_string(), &raw, &cat)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report_json(&report))?);
@@ -185,7 +198,7 @@ pub fn handle_topology(args: TopologyArgs) -> Result<()> {
             json,
         } => {
             let raw = read_topology(&file)?;
-            let cat = load_catalog(&catalog)?;
+            let cat = load_catalog(&crate::catalog::resolve_catalog(catalog)?)?;
             let report = validate_document(&file.display().to_string(), &raw, &cat)?;
             if !report.is_ok() {
                 print_report(&report);
@@ -272,7 +285,7 @@ pub fn handle_topology(args: TopologyArgs) -> Result<()> {
 /// `ami apply`
 pub fn handle_apply(args: ApplyArgs) -> Result<()> {
     let raw = read_topology(&args.file)?;
-    let cat = load_catalog(&args.catalog)?;
+    let cat = load_catalog(&crate::catalog::resolve_catalog(args.catalog)?)?;
 
     // same validation as `ami topology validate` / API preview
     let report = validate_document(&args.file.display().to_string(), &raw, &cat)?;
@@ -511,7 +524,7 @@ mod tests {
         let err = handle_topology(TopologyArgs {
             command: Some(TopologyCommand::Validate {
                 file: topo_path.clone(),
-                catalog: cat_dir.clone(),
+                catalog: Some(cat_dir.clone()),
                 json: false,
             }),
         })
@@ -533,7 +546,7 @@ mod tests {
         let bundle = build_bundle(&topology, "c0", &cat.index, true).unwrap();
         assert!(bundle.tree_hash.starts_with("sha256:"));
         assert_eq!(bundle.catalog.len(), 1);
-        assert_eq!(bundle.catalog[0].id, "stateless-app");
+        assert_eq!(bundle.catalog[0].id, "test-org/stateless-app");
 
         // V1: two preview builds are byte-stable
         let bundle2 = build_bundle(&topology, "c0", &cat.index, true).unwrap();

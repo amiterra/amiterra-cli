@@ -72,6 +72,192 @@ parameters:
     )
 }
 
+/// local-path-provisioner stack for [`LOCAL_SC_NAME`] (K3s auto-deploy).
+///
+/// k3s ships its own local-path addon, but our baseline disables it
+/// (`local-storage` in the k3s disable list) and its default path is not our
+/// data root. The platform therefore owns the provisioner (image is in the
+/// airgap set) and points it at [`DATA_ROOT`] — the StorageClass name stays
+/// the stable contract while internals may be swapped by tier upgrades.
+pub fn local_path_provisioner_yaml(data_root: &str) -> String {
+    // NB: no format!() — the manifest body contains JSON braces.
+    // Mirrors the upstream local-path-provisioner v0.0.37 manifest (the
+    // `start` subcommand and the setup/teardown/helperPod config entries are
+    // required), narrowed to our data root and RBAC.
+    let raw = r#"# Amiterra local-path provisioner (owns amiterra-local volumes)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: amiterra-local-path-provisioner
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: amiterra
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: local-path-provisioner-service-account
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: amiterra
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: amiterra-local-path-provisioner
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: amiterra
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: amiterra-local-path-provisioner
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: amiterra
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: amiterra-local-path-provisioner
+subjects:
+  - kind: ServiceAccount
+    name: amiterra-local-path-provisioner
+    namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: amiterra-local-path-provisioner
+  labels:
+    app.kubernetes.io/part-of: amiterra
+rules:
+  - apiGroups: [""]
+    resources: [nodes, persistentvolumeclaims, configmaps, pods, pods/log]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get, list, watch, create, patch, update, delete]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: ["storage.k8s.io"]
+    resources: [storageclasses]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: amiterra-local-path-provisioner
+  labels:
+    app.kubernetes.io/part-of: amiterra
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: amiterra-local-path-provisioner
+subjects:
+  - kind: ServiceAccount
+    name: amiterra-local-path-provisioner
+    namespace: kube-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: local-path-config
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: amiterra
+data:
+  config.json: |
+    {
+      "nodePathMap": [
+        {
+          "node": "DEFAULT_PATH_FOR_NON_LISTED_NODES",
+          "paths": ["DATA_ROOT_PLACEHOLDER"]
+        }
+      ]
+    }
+  setup: |-
+    #!/bin/sh
+    set -eu
+    # The platform workload contract runs as uid 10001 (non-root): the data
+    # directory must be created owned by it, or initdb cannot chmod it.
+    mkdir -m 0700 -p "$VOL_DIR"
+    chown 10001:10001 "$VOL_DIR"
+  teardown: |-
+    #!/bin/sh
+    set -eu
+    rm -rf "$VOL_DIR"
+  helperPod.yaml: |-
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: helper-pod
+    spec:
+      priorityClassName: system-node-critical
+      tolerations:
+        - key: node.kubernetes.io/disk-pressure
+          operator: Exists
+          effect: NoSchedule
+      containers:
+      - name: helper-pod
+        image: docker.io/library/busybox
+        imagePullPolicy: IfNotPresent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: amiterra-local-path-provisioner
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/part-of: amiterra
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: amiterra-local-path-provisioner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: amiterra-local-path-provisioner
+    spec:
+      serviceAccountName: amiterra-local-path-provisioner
+      containers:
+        - name: provisioner
+          image: rancher/local-path-provisioner:v0.0.37
+          command:
+            - local-path-provisioner
+            - --debug
+            - start
+            - --config
+            - /etc/config/config.json
+            - --helper-pod-file
+            - /etc/config/helperPod.yaml
+          volumeMounts:
+            - name: config
+              mountPath: /etc/config/
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CONFIG_MOUNT_PATH
+              value: /etc/config/
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+      volumes:
+        - name: config
+          configMap:
+            name: local-path-config
+"#;
+    raw.replace("DATA_ROOT_PLACEHOLDER", data_root)
+}
+
 /// Node labels to apply after cluster start (printed + applied via kubectl when possible).
 ///
 /// `storage-policy` is only meaningful on s0
@@ -118,6 +304,24 @@ pub fn refresh_node_labels() {
 mod tests {
     use super::*;
     use crate::storage::classify::{StorageClass, StorageTier};
+
+    #[test]
+    fn local_path_provisioner_targets_data_root() {
+        let y = local_path_provisioner_yaml("/var/lib/amiterra/data");
+        assert!(y.contains("rancher/local-path-provisioner"));
+        assert!(y.contains("DEFAULT_PATH_FOR_NON_LISTED_NODES"));
+        assert!(y.contains("/var/lib/amiterra/data"));
+        assert!(y.contains("name: local-path-config"));
+        assert!(y.contains("POD_NAMESPACE"));
+        // helper-pod wiring: file-based helper spec + the SA it references
+        assert!(y.contains("--helper-pod-file"));
+        assert!(y.contains("local-path-provisioner-service-account"));
+        assert!(y.contains("chown 10001:10001"));
+        // v0.0.37 CLI requires the `start` subcommand before --config.
+        assert!(y.contains("- start"));
+        assert!(y.contains("helperPod.yaml"));
+        assert!(y.contains("teardown"));
+    }
 
     #[test]
     fn storageclass_yaml_contains_contract_names() {

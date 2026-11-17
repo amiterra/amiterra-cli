@@ -529,7 +529,13 @@ pub(crate) mod tests_support {
     pub const WEB_PASSPORT: &str = r#"
 apiVersion: catalog.amispec.io/v1
 kind: ComponentPassport
-metadata: { id: stateless-app, name: Web, version: "1.0.0", passportRev: 1, category: application, archetype: stateless-app }
+metadata: { id: stateless-app, publisher: test-org, title: Web, description: Test fixture, version: "1.0.0", passportRev: 1, category: application, archetype: stateless-app }
+workload:
+  engine: k8s-deployment
+  priorityClass: stateless-web
+  container:
+    image: docker.io/library/busybox:stable
+    imageDigest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 interfaces:
   egressDefaultMode: graph-only
   endpoints:
@@ -558,7 +564,7 @@ clusters:
       - {{ id: main-l7, layer: l7-gateway, provider: cilium-envoy }}
     components:
       - id: web
-        passport: stateless-app
+        passport: test-org/stateless-app
         version: "1.0.0"
         passportRev: 1
         zone: dmz
@@ -755,7 +761,9 @@ mod tests {
 
         let writer = w.writer();
         // sources + compiled tree + journal landed
-        assert!(writer.exists("catalog/stateless-app/rev1.yaml").unwrap());
+        assert!(writer
+            .exists("catalog/passports/test-org/stateless-app/rev1.yaml")
+            .unwrap());
         assert!(writer.exists("clusters/c0/topology.yaml").unwrap());
         assert!(
             writer

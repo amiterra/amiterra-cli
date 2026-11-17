@@ -249,6 +249,16 @@ pub fn registry() -> Vec<Contract> {
             notes: "Every applied change is reconstructable from the repo",
         },
         Contract {
+            id: "catalog-cache",
+            section: S::Gitops,
+            title: "Passport catalog layout and local cache",
+            value: "catalog/<id>/rev<N>.yaml; local cache ~/.amiterra/catalog".to_string(),
+            stability: St::Stable,
+            since: "0.1",
+            source: "catalog.rs::CACHE_DIR_NAME",
+            notes: "Catalog lives in its own repository (own release train);                     `ami catalog sync` populates the cache, topology commands                     use it by default",
+        },
+        Contract {
             id: "gitops-state",
             section: S::Gitops,
             title: "GitOps state snapshot",
@@ -355,6 +365,16 @@ pub fn registry() -> Vec<Contract> {
             since: "0.1",
             source: "cli.rs (per-command Args)",
             notes: "Field sets freeze to `stable` only after a changelog entry",
+        },
+        Contract {
+            id: "poc-report-format",
+            section: S::Cli,
+            title: "PoC/chaos report schema",
+            value: "amiterra-poc-report/v1 (events, metrics, failurePoints, verdict)".to_string(),
+            stability: St::Internal,
+            since: "0.1",
+            source: "poc_report.rs::SCHEMA",
+            notes: "Machine-readable evidence for R1-R4 chaos tests; unmet metric                     thresholds force a fail verdict",
         },
         Contract {
             id: "amispec-schema",

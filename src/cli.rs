@@ -55,6 +55,13 @@ pub enum Commands {
     /// Pinned component versions (the same constants the installer uses)
     Versions(VersionsArgs),
 
+    /// Machine-readable PoC/chaos experiment reports (R1-R4 evidence)
+    #[command(hide = true)]
+    PocReport(PocReportArgs),
+
+    /// Passport catalog: sync the local cache, list and search workloads
+    Catalog(crate::catalog::CatalogArgs),
+
     /// Validate or review a topology against the passport catalog (local door)
     Topology(TopologyArgs),
 
@@ -245,6 +252,103 @@ pub struct VersionsArgs {
     /// Machine-readable pins (Design Doc 0027 §2)
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Args, Debug, Clone, Default)]
+pub struct PocReportArgs {
+    #[command(subcommand)]
+    pub command: Option<PocReportCommand>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum PocReportCommand {
+    /// Start a report (creates/overwrites the file)
+    Start {
+        /// Experiment id, e.g. postgres-failover
+        #[arg(long)]
+        id: String,
+        /// Display name
+        #[arg(long)]
+        name: String,
+        /// Risk retired by this experiment: R1|R2|R3|R4
+        #[arg(long)]
+        risk: Option<String>,
+        /// Driving e2e scenario / test target
+        #[arg(long)]
+        scenario: Option<String>,
+        /// Attempt counter (flake accounting)
+        #[arg(long, default_value_t = 1)]
+        attempt: u32,
+        /// Cluster size under test
+        #[arg(long)]
+        nodes: Option<u32>,
+        /// Harness profile, e.g. ubuntu
+        #[arg(long)]
+        profile: Option<String>,
+        /// Report path (default: poc-report.json in cwd)
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Append a timeline event
+    Event {
+        /// Event kind (node-lost, quorum-verified, ...)
+        #[arg(long = "type")]
+        kind: String,
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        detail: Option<String>,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Append a measured metric with an optional acceptance threshold
+    Metric {
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        value: f64,
+        #[arg(long)]
+        unit: Option<String>,
+        /// Acceptance threshold (direction via --higher-is-better)
+        #[arg(long)]
+        threshold: Option<f64>,
+        /// Value is better when larger (default: smaller is better)
+        #[arg(long)]
+        higher_is_better: bool,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Record a point of failure
+    Failure {
+        #[arg(long)]
+        detail: String,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Attach an artifact path (tap log, pcap, ...)
+    Artifact {
+        #[arg(long)]
+        path: String,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Finalize with a verdict (unmet thresholds force fail)
+    Finish {
+        /// pass | fail | incomplete
+        #[arg(long)]
+        verdict: String,
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Print the report (human summary or --json)
+    Show {
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Args, Debug, Clone, Default)]

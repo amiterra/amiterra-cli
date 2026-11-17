@@ -235,6 +235,22 @@ what broke and what `refresh` will (and will not) fix. Third-party
 allowlists are always a manual checklist: the platform never touches
 someone else's firewall.
 
+== `ami catalog`
+
+Passport catalog: workload blueprints that topologies reference. The catalog
+has its own release train (a standalone repository of `catalog/<id>/rev<N>.yaml`);
+the CLI only keeps a local cache.
+
+`ami catalog sync --git <url> [--ref <ref>]` | `--from <dir>`::
+  Fetch the catalog into `~/.amiterra/catalog` (git) or import a local
+  checkout (air-gap). Re-run any time — sync is idempotent.
+
+`ami catalog list [--json]` / `ami catalog search <term> [--json]`::
+  What is available in the cache (id, revision, name, category).
+
+Topology commands (`ami topology validate|diff|apply`) use the cache by
+default; pass `--catalog <dir>` for a custom catalog.
+
 == `ami contracts` / `ami versions`
 
 Platform contract registry (see xref:contracts.adoc[Platform Contracts]) —

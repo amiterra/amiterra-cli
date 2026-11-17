@@ -310,6 +310,11 @@ fn apply_state(
     if baseline_updated {
         save_baseline(baseline, baseline_path);
     }
+    // Chaos-timeline hook (A0.1): ordered host events for PoC reports.
+    let _ = crate::poc_report::append_host_event(
+        "tuning-applied",
+        &format!("{} target path(s)", target_state.len()),
+    );
 }
 
 // --- Kubernetes Integration (Local Kubelet API & Inotify) ---

@@ -186,7 +186,7 @@ impl TopologyChange {
                     pin.rev
                 );
             }
-            validate_token(&pin.id, "catalog pin id")?;
+            validate_pin_id(&pin.id)?;
         }
         if self.spec.topology_delta.trim().is_empty() {
             bail!("topologyDelta MUST NOT be empty");
@@ -298,8 +298,59 @@ pub fn derive_change_id(
     h.update(cluster_id.as_bytes());
     h.update(b"\0");
     h.update(tree_hash.as_bytes());
-    let hex = to_hex(&h.finalize());
-    format!("chg-{}", &hex[..16])
+    let digest = h.finalize();
+    format!("chg-{}", uuid7_from(created_at, &digest))
+}
+
+/// Epoch milliseconds for `YYYY-MM-DDTHH:MM:SSZ` (UTC), the canonical
+/// `created_at` form used by intents.
+fn epoch_ms_from_rfc3339(s: &str) -> u64 {
+    let b = s.as_bytes();
+    let num = |a: usize, z: usize| -> u64 {
+        s.get(a..z).and_then(|t| t.parse::<u64>().ok()).unwrap_or(0)
+    };
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':'
+    {
+        return 0;
+    }
+    let (y, mo, d) = (num(0, 4), num(5, 7), num(8, 10));
+    let (hh, mm, ss) = (num(11, 13), num(14, 16), num(17, 19));
+    // days-from-civil (Howard Hinnant), proleptic Gregorian.
+    let y = y as i64 - if mo <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = mo as i64 + if mo > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    ((days * 86400 + hh as i64 * 3600 + mm as i64 * 60 + ss as i64) as u64) * 1000
+}
+
+/// Canonical UUID7-shaped id (RFC 9562 layout: 48-bit ms + version 7 +
+/// variant + 74 entropy bits). Entropy is deterministic — the sha256 digest
+/// of the intent inputs — so re-deriving the same intent keeps the same
+/// change_id (idempotency) while the id stays time-sortable and format-
+/// compatible with `chg-<uuid7>` (GR-META-006).
+fn uuid7_from(created_at: &str, entropy: &[u8]) -> String {
+    let ts = epoch_ms_from_rfc3339(created_at);
+    let mut b = [0u8; 16];
+    b[0..6].copy_from_slice(&ts.to_be_bytes()[2..8]);
+    let rand_a = u16::from_be_bytes([entropy[0], entropy[1]]) & 0x0fff;
+    b[6] = 0x70 | ((rand_a >> 8) as u8);
+    b[7] = (rand_a & 0xff) as u8;
+    let mut rand_b = u64::from_be_bytes(entropy[2..10].try_into().unwrap()) & 0x3fff_ffff_ffff_ffff;
+    b[8] = 0x80 | ((rand_b >> 56) as u8 & 0x3f);
+    rand_b &= 0x00ff_ffff_ffff_ffff;
+    b[9..16].copy_from_slice(&rand_b.to_be_bytes()[1..8]);
+    let hex = to_hex(&b);
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 /// Build a fully-formed intent (metadata derived from the spec inputs).
@@ -430,13 +481,23 @@ pub fn parse_rfc3339_utc(s: &str) -> Option<i64> {
 /// This value becomes a **filename** — the grammar is a security boundary
 /// (no path separators, no traversal).
 pub fn validate_change_id(id: &str) -> Result<()> {
-    let ok = id.len() == 20
-        && id.starts_with("chg-")
-        && id[4..]
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
-    if !ok {
-        bail!("invalid change_id `{id}`: expected chg-<16 lowercase hex>");
+    // GR-META-006: `chg-<uuid7>` — canonical dashed UUID, version 7.
+    let Some(rest) = id.strip_prefix("chg-") else {
+        bail!("invalid change_id `{id}`: expected chg-<uuid7>");
+    };
+    let parts: Vec<&str> = rest.split('-').collect();
+    let lens = [8, 4, 4, 4, 12];
+    let shape_ok = parts.len() == 5
+        && parts.iter().zip(lens).all(|(p, n)| {
+            p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        });
+    let version_ok = parts.get(2).is_some_and(|p| p.starts_with('7'));
+    let variant_ok = parts
+        .get(3)
+        .and_then(|p| p.chars().next())
+        .is_some_and(|c| matches!(c, '8' | '9' | 'a' | 'b'));
+    if !(shape_ok && version_ok && variant_ok) {
+        bail!("invalid change_id `{id}`: expected chg-<uuid7> (version 7, RFC 9562 form)");
     }
     Ok(())
 }
@@ -516,6 +577,29 @@ pub fn validate_token(value: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Catalog pin id is the canonical two-level ref `<publisher>/<id>`
+/// (GR-META-001 / GR-REF-001): exactly one `/`, both sides slug-like.
+pub fn validate_pin_id(value: &str) -> Result<()> {
+    let ok = match value.split_once('/') {
+        Some((publisher, id)) => {
+            [publisher, id].into_iter().all(|s| {
+                !s.is_empty()
+                    && s.len() <= 48
+                    && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && s.ends_with(|c: char| c.is_ascii_alphanumeric())
+                    && s
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            })
+        }
+        None => false,
+    };
+    if !ok {
+        bail!("invalid catalog pin id `{value}`: expected <publisher>/<id> slugs (GR-META-001)");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,11 +621,11 @@ mod tests {
     fn sample_pin() -> CatalogPin {
         let content = "apiVersion: catalog.amispec.io/v1\nkind: ComponentPassport\n";
         CatalogPin {
-            id: "stateless-app".into(),
+            id: "test-org/stateless-app".into(),
             version: "1.0.0".into(),
             rev: 1,
             sha256: amispec_compile::bundle::hash_content(content),
-            path: "catalog/stateless-app/rev1.yaml".into(),
+            path: "catalog/passports/test-org/stateless-app/rev1.yaml".into(),
             content: content.into(),
         }
     }
@@ -577,9 +661,12 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
         validate_change_id(&a).unwrap();
+        assert!(a.len() == 40 && a.starts_with("chg-") && a.contains("-7")); // uuid7 shape
         assert!(validate_change_id("chg-../etc/passwd").is_err());
         assert!(validate_change_id("chg-XYZ").is_err());
         assert!(validate_change_id("chg-0123456789abcdef0").is_err());
+        // uuid v6 is not a valid change_id
+        assert!(validate_change_id("chg-01a1d0a5-775e-6500-8820-f61c6410431f").is_err());
     }
 
     #[test]

@@ -50,6 +50,13 @@ Stateful passports reference `amiterra-local` — the name is stable across
 provisioner swaps. PVCs with other classes still work, but sit outside
 platform guarantees (`ami doctor` warns honestly).
 
+== Passport catalog
+
+Passports live in their own catalog repository — a separate release train from
+the CLI and the schema (new passports/versions ship as catalog commits).
+`ami catalog sync` populates the local cache (`~/.amiterra/catalog`), and
+topology commands use that cache by default.
+
 == GitOps & delivery
 
 [cols="1,3,1,2", options="header"]
@@ -75,6 +82,11 @@ platform guarantees (`ami doctor` warns honestly).
 | `_intent/<change-id>.yaml` + `Change-Id` commit trailer
 | stable
 | `delivery/{intent,agent}.rs`
+
+| `catalog-cache`
+| `catalog/<id>/rev<N>.yaml; local cache ~/.amiterra/catalog`
+| stable
+| `catalog.rs::CACHE_DIR_NAME`
 
 | `gitops-state`
 | `/var/lib/amiterra/gitops/state.yaml`
@@ -165,6 +177,11 @@ protection until enforcement ships.
 | `ami {status,doctor,contracts,versions,network status,storage} --json`
 | experimental
 | `cli.rs`
+
+| `poc-report-format`
+| `amiterra-poc-report/v1 (events, metrics, failurePoints, verdict)`
+| internal
+| `poc_report.rs::SCHEMA` (hidden `ami poc-report` — test tooling, not a user command)
 |===
 
 Current JSON shapes (experimental — fields may change with a changelog note):
@@ -173,6 +190,10 @@ Current JSON shapes (experimental — fields may change with a changelog note):
 * `ami versions --json` → `{ "cli", "k3s", "ciliumChart", "flux", "certManager", "amispecSchema" }`
 * `ami doctor --json` → report including `contract_checks` and `network_drift`
 * `ami network status --json` → `{ "drift", "snapshot_mismatch", "egress_ip", "cloud_provider" }`
+* `amiterra-poc-report/v1` (internal test tooling behind the hidden
+  `ami poc-report`): ordered `events` (`at_ms` timeline), `metrics` with
+  directional thresholds (`met` verdict), `failurePoints`, `verdict`; unmet
+  thresholds force `fail`
 
 == AmiSpec schema
 

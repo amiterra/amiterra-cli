@@ -1,4 +1,5 @@
 pub mod capabilities;
+pub mod catalog;
 pub mod cleanup;
 mod cli;
 mod context;
@@ -12,6 +13,7 @@ pub mod guardrails;
 mod installer;
 pub mod join_command;
 pub mod network;
+pub mod poc_report;
 mod preflight;
 mod providers;
 pub mod storage;
@@ -119,6 +121,12 @@ async fn async_main() -> anyhow::Result<()> {
         }
         Some(Commands::Versions(args)) => {
             contracts::print_versions(args.json)?;
+        }
+        Some(Commands::PocReport(args)) => {
+            poc_report::handle(args)?;
+        }
+        Some(Commands::Catalog(args)) => {
+            catalog::handle(args)?;
         }
         Some(Commands::Topology(args)) => {
             delivery::cli::handle_topology(args)?;
