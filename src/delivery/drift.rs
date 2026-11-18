@@ -175,7 +175,7 @@ mod tests {
         };
         let yaml = topology_yaml("app.example.io");
         let topo = amispec_schema::parse_topology(&yaml).unwrap();
-        let bundle = amispec_compile::build_bundle(&topo, "c0", &cat, true).unwrap();
+        let bundle = amispec_compile::build_bundle(&topo, "c0", &cat, true, None).unwrap();
         let writer = w.writer();
         commit_topo(&writer, bundle.repo_tree());
 
@@ -194,7 +194,7 @@ mod tests {
         };
         let yaml = topology_yaml("app.example.io");
         let topo = amispec_schema::parse_topology(&yaml).unwrap();
-        let bundle = amispec_compile::build_bundle(&topo, "c0", &cat, true).unwrap();
+        let bundle = amispec_compile::build_bundle(&topo, "c0", &cat, true, None).unwrap();
         let mut files = bundle.repo_tree();
         // V6: hand-edit the compiled tree (e.g. scale a deployment by hand)
         let wl = files

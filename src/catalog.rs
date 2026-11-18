@@ -58,9 +58,17 @@ pub struct CatalogEntry {
 }
 
 /// Top-level entries allowed in a catalog tree (GR-CAT-004): passport
-/// content, operator adapter packs, registry metadata, and sync bookkeeping —
-/// nothing else.
-const TOP_LEVEL_ALLOWED: &[&str] = &["passports", "adapters", "meta", "README.md", "source.yaml"];
+/// content, operator adapter packs, registry metadata, catalog tooling
+/// (Makefile/scripts — the conformance gate) and sync bookkeeping.
+const TOP_LEVEL_ALLOWED: &[&str] = &[
+    "passports",
+    "adapters",
+    "meta",
+    "scripts",
+    "Makefile",
+    "README.md",
+    "source.yaml",
+];
 
 /// Canonical UUID7 shape check (RFC 9562: 8-4-4-4-12, version 7).
 fn is_uuid7(s: &str) -> bool {

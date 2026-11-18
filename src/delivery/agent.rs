@@ -424,7 +424,7 @@ pub fn apply_intent(
     }
     let topology = amispec_schema::parse_topology(&intent.spec.topology_delta)
         .map_err(|e| ApplyError::Intent(format!("topologyDelta: {e}")))?;
-    let bundle = build_bundle(&topology, &cfg.cluster_id, &passports, true)
+    let bundle = build_bundle(&topology, &cfg.cluster_id, &passports, true, None)
         .map_err(|e| ApplyError::Intent(format!("bundle build: {e}")))?;
 
     if bundle.tree_hash != intent.spec.expected_tree_hash {
@@ -608,7 +608,7 @@ clusters:
             let mut idx = PassportIndex::new();
             idx.insert_document(WEB_PASSPORT).unwrap();
             let topo = amispec_schema::parse_topology(&topology_yaml(host)).unwrap();
-            let bundle = build_bundle(&topo, "c0", &idx, true).unwrap();
+            let bundle = build_bundle(&topo, "c0", &idx, true, None).unwrap();
             let th = if tree_hash == "auto" {
                 bundle.tree_hash.clone()
             } else {
@@ -1134,7 +1134,7 @@ mod tests {
         let mut idx = PassportIndex::new();
         idx.insert_document(WEB_PASSPORT).unwrap();
         let topo = amispec_schema::parse_topology(&no_exposure_yaml).unwrap();
-        let bundle = build_bundle(&topo, "c0", &idx, true).unwrap();
+        let bundle = build_bundle(&topo, "c0", &idx, true, None).unwrap();
         let spec = IntentSpec {
             cluster_id: "c0".into(),
             origin: Origin::Local,

@@ -81,6 +81,8 @@ pub struct ApplyArgs {
 pub struct Catalog {
     pub index: PassportIndex,
     pub slots: std::collections::BTreeMap<String, PassportSlots>,
+    /// Catalog `adapters/` root (operator adapter packs, GR-OPR-006).
+    pub adapters_dir: Option<std::path::PathBuf>,
 }
 
 /// Load every passport YAML in `dir` (recursive). Each document must parse as
@@ -120,7 +122,15 @@ pub fn load_catalog(dir: &Path) -> Result<Catalog> {
     if index.is_empty() {
         bail!("catalog {} contains no passports", dir.display());
     }
-    Ok(Catalog { index, slots })
+    let adapters_dir = {
+        let d = dir.join("adapters");
+        d.is_dir().then_some(d)
+    };
+    Ok(Catalog {
+        index,
+        slots,
+        adapters_dir,
+    })
 }
 
 fn walkdir_files(dir: &Path) -> Vec<PathBuf> {
@@ -207,7 +217,7 @@ pub fn handle_topology(args: TopologyArgs) -> Result<()> {
             let topology =
                 amispec_schema::parse_topology(&raw).map_err(|e| anyhow!("parse topology: {e}"))?;
             let cluster_id = single_cluster_id(&topology)?;
-            let bundle = build_bundle(&topology, &cluster_id, &cat.index, true)
+            let bundle = build_bundle(&topology, &cluster_id, &cat.index, true, cat.adapters_dir.as_deref())
                 .map_err(|e| anyhow!("bundle: {e}"))?;
             if json {
                 return print_diff_json(&bundle);
@@ -297,7 +307,7 @@ pub fn handle_apply(args: ApplyArgs) -> Result<()> {
     let topology =
         amispec_schema::parse_topology(&raw).map_err(|e| anyhow!("parse topology: {e}"))?;
     let cluster_id = single_cluster_id(&topology)?;
-    let bundle = build_bundle(&topology, &cluster_id, &cat.index, true)
+    let bundle = build_bundle(&topology, &cluster_id, &cat.index, true, cat.adapters_dir.as_deref())
         .map_err(|e| anyhow!("bundle: {e}"))?;
 
     // intent: reviewed tree_hash + catalog pins + topology (replace semantics)
@@ -543,13 +553,13 @@ mod tests {
         let cat = load_catalog(&cat_dir).unwrap();
         let raw = read_topology(&topo_path).unwrap();
         let topology = amispec_schema::parse_topology(&raw).unwrap();
-        let bundle = build_bundle(&topology, "c0", &cat.index, true).unwrap();
+        let bundle = build_bundle(&topology, "c0", &cat.index, true, cat.adapters_dir.as_deref()).unwrap();
         assert!(bundle.tree_hash.starts_with("sha256:"));
         assert_eq!(bundle.catalog.len(), 1);
         assert_eq!(bundle.catalog[0].id, "test-org/stateless-app");
 
         // V1: two preview builds are byte-stable
-        let bundle2 = build_bundle(&topology, "c0", &cat.index, true).unwrap();
+        let bundle2 = build_bundle(&topology, "c0", &cat.index, true, cat.adapters_dir.as_deref()).unwrap();
         assert_eq!(bundle.tree_hash, bundle2.tree_hash);
     }
 
