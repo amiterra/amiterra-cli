@@ -1,14 +1,14 @@
 # E2E gate for a *built* signed release before cutting a stable tag.
 #
 # Flow (Design Doc 0036 / Task 0010):
-#   1. rc.N  → release workflow → GitHub Pre-release (signed)
-#   2. THIS workflow on that version → prove install/update/rollback/verify
-#   3. Only after gate is green → tag vX.Y.Z (stable) → deploy-getamiterra promote_stable
+#   1. rc.N  -> release workflow -> GitHub Pre-release (signed)
+#   2. THIS workflow on that version -> prove install/update/rollback/verify
+#   3. Only after gate is green -> tag vX.Y.Z (stable) -> deploy-getamiterra promote_stable
 #
 # Does not rebuild release binaries: consumes GitHub Release assets (same bytes
 # customers will get). Signing secrets are not required here.
 
-name: e2e-release
+name: "e2e-release"
 
 on:
   workflow_dispatch:
@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   verify-assets:
-    name: verify signed assets
+    name: "verify signed assets"
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -34,7 +34,7 @@ jobs:
         with:
           ref: ${{ github.event.inputs.version }}
 
-      - name: Download release assets
+      - name: "Download release assets"
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -45,22 +45,22 @@ jobs:
             --pattern 'amiterra-cli-*' --pattern 'release-manifest.json*' --pattern 'SHA256SUMS*'
           ls -la "out/gate/${V}"
 
-      - name: Verify with amiterra-release (fail-closed)
+      - name: "Verify with amiterra-release (fail-closed)"
         run: |
           V="${{ github.event.inputs.version }}"
           rustup show
           cargo build --release --locked --bin amiterra-release
           ./target/release/amiterra-release verify --dir "out/gate/${V}"
 
-      - name: Upload gate bundle
+      - name: "Upload gate bundle"
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
         with:
-          name: gate-bundle
+          name: "gate-bundle"
           path: out/gate/
           retention-days: 7
 
   install-smoke:
-    name: install smoke (${{ matrix.os }})
+    name: "install smoke (${{ matrix.os }})"
     needs: verify-assets
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -75,10 +75,10 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
         with:
-          name: gate-bundle
+          name: "gate-bundle"
           path: out/gate
 
-      - name: Resolve target triple
+      - name: "Resolve target triple"
         id: t
         run: |
           OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -87,7 +87,7 @@ jobs:
           case "$ARCH" in x86_64|amd64) ARCH=x86_64 ;; aarch64|arm64) ARCH=aarch64 ;; esac
           echo "artifact=amiterra-cli-${OS}-${ARCH}" >> "$GITHUB_OUTPUT"
 
-      - name: Install into sandbox and run health
+      - name: "Install into sandbox and run health"
         run: |
           V="${{ github.event.inputs.version }}"
           ART="${{ steps.t.outputs.artifact }}"
@@ -108,7 +108,7 @@ jobs:
           echo "negative verify OK"
 
   update-rollback:
-    name: update + rollback loop
+    name: "update + rollback loop"
     needs: verify-assets
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -119,16 +119,16 @@ jobs:
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
         with:
-          name: gate-bundle
+          name: "gate-bundle"
           path: out/gate
 
-      - name: Install Rust
+      - name: "Install Rust"
         run: rustup show
 
-      - name: Unit + integration tests on this tag
+      - name: "Unit + integration tests on this tag"
         run: cargo test --locked --all-targets
 
-      - name: update → update → rollback against local bundles
+      - name: "update -> update -> rollback against local bundles"
         run: |
           V="${{ github.event.inputs.version }}"
           cargo build --release --locked --bin amiterra --bin amiterra-release
@@ -148,7 +148,7 @@ jobs:
           "${AMITERRA_INSTALL_DIR}/amiterra" --version
 
   fixtures-negatives:
-    name: release fixtures (security negatives)
+    name: "release fixtures (security negatives)"
     needs: verify-assets
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -156,11 +156,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.event.inputs.version }}
-      - name: Install Rust
+      - name: "Install Rust"
         run: rustup show
-      - name: cargo test (release + release_flow)
-        run: cargo test --locked release release_flow
-      - name: fixtures must reject
+      - name: "Unit tests for release modules"
+        run: cargo test --locked --lib release
+      - name: "fixtures must reject"
         run: |
           cargo build --release --locked --bin amiterra-release
           B=./target/release/amiterra-release
@@ -173,12 +173,12 @@ jobs:
           done
 
   gate-verdict:
-    name: gate verdict
+    name: "gate verdict"
     needs: [verify-assets, install-smoke, update-rollback, fixtures-negatives]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Pass
+      - name: "Pass"
         run: |
           V="${{ github.event.inputs.version }}"
           {
