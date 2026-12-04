@@ -156,7 +156,7 @@ jobs:
       attestations: write
     steps:
       - name: Download all stages
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.1.8
         with:
           path: out/stages
           merge-multiple: true
@@ -200,7 +200,7 @@ jobs:
         run: cargo build --release --locked --bin amiterra-release
 
       - name: Download stages
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.1.8
         with:
           path: out/stage
           pattern: stage-*
@@ -268,7 +268,7 @@ jobs:
           fi
 
       - name: Download signed release
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4.1.8
         with:
           name: release-signed
           path: out/release
