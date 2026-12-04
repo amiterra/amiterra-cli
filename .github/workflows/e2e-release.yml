@@ -158,8 +158,8 @@ jobs:
           ref: ${{ github.event.inputs.version }}
       - name: Install Rust
         run: rustup show
-      - name: cargo test (release:: + release_flow)
-        run: cargo test --locked release:: release_flow
+      - name: cargo test (release + release_flow)
+        run: cargo test --locked release release_flow
       - name: fixtures must reject
         run: |
           cargo build --release --locked --bin amiterra-release
