@@ -1,0 +1,8 @@
+{
+  "schema": "amiterra.release.channel/v1",
+  "channel": "stable",
+  "version": "v0.1.0",
+  "releasedAt": "2026-01-01T00:00:00Z",
+  "manifestPath": "dist/v0.1.0/release-manifest.json",
+  "manifestDigestSha256": "00"
+}

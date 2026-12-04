@@ -16,6 +16,9 @@ pub mod network;
 pub mod poc_report;
 mod preflight;
 mod providers;
+/// Shared release/update surface (library). Signing tooling is **not** here —
+/// see the separate `amiterra-release` binary (Design Doc 0036).
+pub use amiterra::release;
 pub mod storage;
 pub mod tune;
 pub mod ui;
@@ -139,6 +142,9 @@ async fn async_main() -> anyhow::Result<()> {
         }
         Some(Commands::Storage(args)) => {
             storage::cli::handle_storage(args)?;
+        }
+        Some(Commands::Update(args)) => {
+            release::cli::handle_update(args)?;
         }
         Some(Commands::Uninstall(args)) => {
             installer::handle_uninstall(args).await?;

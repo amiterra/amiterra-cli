@@ -1,0 +1,37 @@
+{
+  "schema": "amiterra.channel.pins/v1",
+  "profile": "tls13-spki-pinned",
+  "endpoints": [
+    {
+      "host": "channel.test",
+      "urls": [
+        "https://channel.test"
+      ],
+      "tls": {
+        "minVersion": "1.3",
+        "alpn": [
+          "h2"
+        ]
+      },
+      "pins": [
+        {
+          "alg": "spki-sha256",
+          "value": "dGVzdC1waW4tMzJieXRlc1hoZW5Zb3VTd2FwVGhpcw==",
+          "notAfter": "2028-01-01T00:00:00Z"
+        }
+      ]
+    },
+    {
+      "host": "cp.amiterra.io",
+      "urls": [],
+      "tls": {
+        "minVersion": "1.3"
+      },
+      "pins": []
+    }
+  ],
+  "clientAuth": {
+    "mode": "mtls",
+    "issueOn": "enrollment/claim-key"
+  }
+}

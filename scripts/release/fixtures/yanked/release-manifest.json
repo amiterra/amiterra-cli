@@ -1,0 +1,45 @@
+{
+  "schema": "amiterra.release.manifest/v1",
+  "product": "amiterra-cli",
+  "version": "v0.2.0",
+  "channel": "stable",
+  "released_at": "unix:1796416138",
+  "crypto": {
+    "profile": "hybrid-ed25519-ml-dsa-65",
+    "digest_alg": "sha256"
+  },
+  "min_cli_config_schema": "0.1.0",
+  "artifacts": [
+    {
+      "name": "amiterra-cli-darwin-aarch64",
+      "os": "darwin",
+      "arch": "aarch64",
+      "size": 34,
+      "digest_sha256": "82b42c01f0a8dc9e3b42e875743a7244ee39b4cc5e018a263e7ab109fecbb8d8"
+    },
+    {
+      "name": "amiterra-cli-darwin-x86_64",
+      "os": "darwin",
+      "arch": "x86_64",
+      "size": 34,
+      "digest_sha256": "82b42c01f0a8dc9e3b42e875743a7244ee39b4cc5e018a263e7ab109fecbb8d8"
+    },
+    {
+      "name": "amiterra-cli-linux-aarch64",
+      "os": "linux",
+      "arch": "aarch64",
+      "size": 34,
+      "digest_sha256": "82b42c01f0a8dc9e3b42e875743a7244ee39b4cc5e018a263e7ab109fecbb8d8"
+    },
+    {
+      "name": "amiterra-cli-linux-x86_64",
+      "os": "linux",
+      "arch": "x86_64",
+      "size": 34,
+      "digest_sha256": "82b42c01f0a8dc9e3b42e875743a7244ee39b4cc5e018a263e7ab109fecbb8d8"
+    }
+  ],
+  "files": [],
+  "prev_version": null,
+  "yanked": true
+}

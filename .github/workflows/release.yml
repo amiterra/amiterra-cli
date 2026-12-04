@@ -1,0 +1,311 @@
+# Official release pipeline for amiterra-cli (public repo).
+# Design Doc 0036 [[gha-signing]] — SLSA-oriented build → attest → sign → publish.
+#
+# Trust split:
+#   build/attest : no signing secrets (compromised build cannot steal the key)
+#   sign         : GitHub Environment `release` + required reviewers (dual-control)
+#   publish      : contents:write only after sign+attest succeeded
+#
+# Secrets (Environment `release` only — NOT repository secrets):
+#   RELEASE_ED25519_SEC       contents of ed25519.sec (base64 seed from keygen)
+#   RELEASE_VENDOR_KEYS_JSON  public vendor keyset JSON (must match assets/release/vendor_keys.json)
+#
+# After publish, promote channels/stable.json via scripts/release/promote-channel.sh
+# (separate manual step / workflow) so "latest stable" is an explicit release event.
+
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to release (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ------------------------------------------------------------------ test
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup show
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-release-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Test (all targets)
+        run: cargo test --locked --all-targets
+
+  # ------------------------------------------------------------------ build
+  build:
+    name: build ${{ matrix.target }}
+    needs: test
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            artifact: amiterra-cli-linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-aarch64
+            artifact: amiterra-cli-linux-aarch64
+          - os: macos-14
+            target: darwin-aarch64
+            artifact: amiterra-cli-darwin-aarch64
+          - os: macos-13
+            target: darwin-x86_64
+            artifact: amiterra-cli-darwin-x86_64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup show
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate SemVer (stable vX.Y.Z | unstable vX.Y.Z-rc.N / -beta.N / -alpha.N)
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          if ! echo "$V" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
+            echo "Invalid release tag: $V"
+            echo "Use v0.1.0 (stable) or v0.1.0-rc.1 / v0.1.0-beta.2 / v0.1.0-alpha.0 (unstable)"
+            exit 1
+          fi
+          if echo "$V" | grep -q '-'; then
+            echo "Unstable (semver pre-release) — GitHub Release will be Pre-release"
+          else
+            echo "Stable version"
+          fi
+
+      - name: Cache cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-release-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Build client binary
+        run: |
+          cargo build --release --locked --bin amiterra
+          strip target/release/amiterra || true
+
+      - name: Stage artifact
+        run: |
+          mkdir -p "out/stage"
+          cp target/release/amiterra "out/stage/${{ matrix.artifact }}"
+          chmod +x "out/stage/${{ matrix.artifact }}"
+          ls -la out/stage
+
+      - name: Upload stage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
+        with:
+          name: stage-${{ matrix.target }}
+          path: out/stage/
+          if-no-files-found: error
+          retention-days: 7
+
+  # --------------------------------------------------------------- attest
+  # SLSA provenance attestation (GitHub Artifact Attestations).
+  # Independent of vendor Ed25519 signing: two complementary trust layers.
+  attest:
+    name: attest provenance
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+      attestations: write
+    steps:
+      - name: Download all stages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+        with:
+          path: out/stages
+          merge-multiple: true
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            out/stages/amiterra-cli-*
+
+  # ----------------------------------------------------------------- sign
+  # Vendor release signatures (Ed25519 dual-policy from Design Doc 0036).
+  # Secrets live ONLY here, behind Environment `release` + required reviewers.
+  sign:
+    name: sign release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup show
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build signing tool (no secrets in this step)
+        run: cargo build --release --locked --bin amiterra-release
+
+      - name: Download stages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+        with:
+          path: out/stage
+          pattern: stage-*
+          merge-multiple: true
+
+      - name: Assemble release directory
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          mkdir -p "out/release/${VER}"
+          mv out/stage/amiterra-cli-* "out/release/${VER}/"
+          cd "out/release/${VER}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum amiterra-cli-* > SHA256SUMS
+          else
+            shasum -a 256 amiterra-cli-* > SHA256SUMS
+          fi
+          ls -la
+
+      - name: Sign + verify (fail-closed)
+        env:
+          RELEASE_ED25519_SEC: ${{ secrets.RELEASE_ED25519_SEC }}
+          RELEASE_VENDOR_KEYS_JSON: ${{ secrets.RELEASE_VENDOR_KEYS_JSON }}
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          # Materialize key dir in $RUNNER_TEMP (never in the workspace tree)
+          KEY_DIR="${RUNNER_TEMP}/release-keys"
+          mkdir -p "${KEY_DIR}"
+          printf '%s' "${RELEASE_ED25519_SEC}" > "${KEY_DIR}/ed25519.sec"
+          chmod 600 "${KEY_DIR}/ed25519.sec"
+          printf '%s' "${RELEASE_VENDOR_KEYS_JSON}" > "${KEY_DIR}/vendor_keys.json"
+          bash scripts/release/sign-release.sh \
+            --dir "out/release/${VER}" \
+            --version "${VER}" \
+            --key-dir "${KEY_DIR}"
+          rm -rf "${KEY_DIR}"
+
+      - name: Upload signed release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
+        with:
+          name: release-signed
+          path: out/release/
+          if-no-files-found: error
+          retention-days: 14
+
+  # --------------------------------------------------------------- publish
+  publish:
+    name: github release
+    needs: [sign, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download signed release
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+        with:
+          name: release-signed
+          path: out/release
+
+      - name: Verify before publish
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          bash scripts/release/verify-release.sh --dir "out/release/${VER}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.4.0
+        with:
+          tag_name: ${{ steps.ver.outputs.version }}
+          name: ${{ steps.ver.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          # SemVer pre-release (vX.Y.Z-rc.N / -alpha.N / -beta.N) → GitHub "Pre-release"
+          prerelease: ${{ contains(steps.ver.outputs.version, '-') }}
+          files: |
+            out/release/${{ steps.ver.outputs.version }}/amiterra-cli-*
+            out/release/${{ steps.ver.outputs.version }}/release-manifest.json
+            out/release/${{ steps.ver.outputs.version }}/release-manifest.json.sig
+            out/release/${{ steps.ver.outputs.version }}/SHA256SUMS
+            out/release/${{ steps.ver.outputs.version }}/SHA256SUMS.sig
+
+      - name: Summary
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          {
+            echo "## Release ${VER}"
+            echo ""
+            echo "Signed artifacts published with vendor Ed25519 keyset."
+            echo "Provenance: GitHub Artifact Attestations (SLSA)."
+            echo ""
+            echo "Next (manual promote — Design Doc 0036):"
+            echo '```'
+            echo "make release-verify VERSION=${VER}"
+            echo "promote-channel.sh --version ${VER} --out dist/channels"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

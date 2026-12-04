@@ -1,0 +1,6 @@
+# Pinned toolchain for reproducible release builds (Design Doc 0036).
+# CI installs exactly this version — do not bump casually.
+[toolchain]
+channel = "1.98.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

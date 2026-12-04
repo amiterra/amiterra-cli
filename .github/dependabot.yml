@@ -1,0 +1,19 @@
+# Keep GitHub Actions and Cargo dependencies current (supply-chain hygiene).
+# Action updates land as PRs — review SHA diffs like any other code change.
+
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor:
+        update-types: ["minor", "patch"]

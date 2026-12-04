@@ -8,9 +8,18 @@ license-file = "LICENSE"
 homepage = "https://amiterra.io"
 repository = "https://github.com/amiterra/amiterra-cli"
 
+[lib]
+name = "amiterra"
+path = "src/lib.rs"
+
 [[bin]]
 name = "amiterra"
 path = "src/main.rs"
+
+# Maintainer/CI-only supply-chain tool. NOT part of customer dist artifacts.
+[[bin]]
+name = "amiterra-release"
+path = "src/bin/amiterra-release.rs"
 
 [dependencies]
 # YAML serialization and parsing
@@ -47,7 +56,19 @@ sha2 = "0.11"
 base64 = "0.23"
 tempfile = "3.27"
 
+# Release integrity (Design Doc 0036): signatures, keyset, update store
+ed25519-dalek = { version = "2", features = ["std"] }
+
 # AmiSpec toolchain (shared with the API door — same rules, same compiler)
 amispec-schema = { path = "../amispec-core/crates/amispec-schema" }
 amispec-validate = { path = "../amispec-core/crates/amispec-validate" }
 amispec-compile = { path = "../amispec-core/crates/amispec-compile" }
+
+[features]
+default = []
+# Optional post-quantum verification (FIPS 204 ML-DSA-65)
+ml-dsa = ["dep:ml-dsa"]
+
+[dependencies.ml-dsa]
+version = "0.1"
+optional = true

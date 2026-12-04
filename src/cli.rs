@@ -80,6 +80,9 @@ pub enum Commands {
     /// Storage inventory, tier plan, and opt-in LVM prepare for stateful workloads
     Storage(StorageArgs),
 
+    /// Self-update, rollback, and release channel checks (Design Doc 0036)
+    Update(crate::release::cli::UpdateArgs),
+
     /// Completely remove Amiterra, stop clusters, and restore host state
     Uninstall(UninstallArgs),
 

@@ -11,5 +11,19 @@ Cargo.lock
 /.cache/
 *.log
 
+# --- Secrets & key material (NEVER commit — Design Doc 0036) ---
+# Private keys, seeds, PKCS#8/PEM. Public keyset lives in assets/release/vendor_keys.json.
+*.sec
+*.seed
+*.pem
+*.key
+*.p12
+*.pfx
+ed25519.sec
+id_rsa*
+id_ed25519*
+keys-out/
+/keys-private/
+
 # macOS
 .DS_Store
