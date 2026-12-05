@@ -86,6 +86,6 @@ administrator should edit these files.
 
 == See also
 
-* link:safety.adoc[Safety & Reversibility]
-* link:commands.adoc[Command Reference]
+* xref:safety.adoc[Safety & Reversibility]
+* xref:commands.adoc[Command Reference]
 * link:https://github.com/amiterra/amiterra-cli/blob/main/RELEASING.md[RELEASING] (maintainers)
