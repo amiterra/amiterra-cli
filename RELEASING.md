@@ -135,10 +135,15 @@ release) and publishes the version as **Latest**.
 ### 5. Publish to the install channel
 
 ```text
-Actions → deploy-getamiterra
-  version         = v0.1.1
+Actions → deploy-getamiterra   (run from TAG ref, e.g. v0.1.2)
+  version         = v0.1.2
   promote_stable  = true
 ```
+
+Promote is a **signing event**: job `sign-channel` runs in environment
+`release` and signs `channels/stable.json` for *this* version. `deliver`
+(environment `production`) only rsyncs pre-signed bytes. Always dispatch
+this workflow from the version tag, never from `main`.
 
 This mirrors already-signed assets to `get.amiterra.io` and writes the
 **stable channel pointer**. `promote_stable` is refused for pre-release tags.
