@@ -50,8 +50,11 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "jso
 # CLI Parsing
 clap = { version = "4.6.7", features = ["derive"] }
 
-# GitOps bootstrap: ed25519 OpenSSH deploy keys + content checksums
-ssh-key = { version = "0.6.7", features = ["ed25519", "getrandom"] }
+# GitOps bootstrap: ed25519 OpenSSH deploy keys + content checksums.
+# default-features = false: drop ecdsa/rsa pull (RUSTSEC-2023-0071 Marvin).
+# We only generate/verify Ed25519 SSH keys and SSHSIG.
+ssh-key = { version = "0.7", default-features = false, features = ["std", "ed25519", "getrandom"] }
+getrandom = "0.3"
 sha2 = "0.11"
 base64 = "0.23"
 tempfile = "3.27"
@@ -72,3 +75,4 @@ ml-dsa = ["dep:ml-dsa"]
 [dependencies.ml-dsa]
 version = "0.1"
 optional = true
+# Temp

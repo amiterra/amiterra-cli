@@ -5,8 +5,8 @@
 //! in state files, logs or reports. The public half is registered with the Git
 //! provider as a **read-only** deploy key.
 
-use anyhow::{Context, Result};
-use ssh_key::{Algorithm, LineEnding, PrivateKey};
+use anyhow::{bail, Context, Result};
+use ssh_key::{LineEnding, PrivateKey};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -35,8 +35,18 @@ pub struct DeployKey {
 
 /// Generate a fresh ed25519 key pair at `private_path` (plus `.pub`).
 pub fn generate(private_path: &Path) -> Result<DeployKey> {
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519)
-        .context("ed25519 key generation failed")?;
+    // Entropy from the OS, then construct the keypair without pulling `rsa`
+    // (RUSTSEC-2023-0071) or other algorithm backends (ssh-key default features).
+    let mut seed = [0u8; 32];
+    if let Err(e) = getrandom::fill(&mut seed) {
+        bail!("os entropy for ed25519 seed: {e}");
+    }
+    let keypair = ssh_key::private::Ed25519Keypair::from_seed(&seed);
+    let key = PrivateKey::new(
+        ssh_key::private::KeypairData::Ed25519(keypair),
+        KEY_COMMENT,
+    )
+    .context("ed25519 key construction failed")?;
     write_key_pair(private_path, &key)
 }
 
