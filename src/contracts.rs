@@ -128,7 +128,7 @@ pub struct VersionPins {
 
 pub fn versions() -> VersionPins {
     VersionPins {
-        cli: env!("CARGO_PKG_VERSION").to_string(),
+        cli: amiterra::VERSION.to_string(),
         k3s: crate::providers::server::K3S_VERSION,
         cilium_chart: crate::providers::server::CILIUM_CHART_VERSION,
         flux: crate::gitops::flux::FLUX_VERSION,

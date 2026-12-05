@@ -143,9 +143,14 @@ jobs:
 
       - name: Build client binary
         working-directory: amiterra-cli
+        env:
+          # Embed release version so `--version` matches release-manifest.json
+          # (health-check in `ami update` compares against the manifest).
+          AMITERRA_RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           cargo build --release --locked --bin amiterra
           strip target/release/amiterra || true
+          ./target/release/amiterra --version
 
       - name: Stage artifact
         run: |

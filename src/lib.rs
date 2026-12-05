@@ -5,3 +5,13 @@
 //! and never ship inside `dist/` artifacts.
 
 pub mod release;
+
+/// Version reported by `--version` / health checks.
+///
+/// Release CI sets `AMITERRA_RELEASE_VERSION` (e.g. `v0.1.0-rc.6`) so the
+/// binary matches `release-manifest.json`; local dev builds fall back to the
+/// crate version from Cargo.toml.
+pub const VERSION: &str = match option_env!("AMITERRA_RELEASE_VERSION") {
+    Some(v) if !v.is_empty() => v,
+    _ => env!("CARGO_PKG_VERSION"),
+};

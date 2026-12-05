@@ -8,7 +8,7 @@ use crate::tune::cli::TuneArgs;
 #[derive(Parser)]
 #[command(name = "amiterra")]
 #[command(author = "Amiterra Architecture Team")]
-#[command(version = "0.1.0")]
+#[command(version = amiterra::VERSION)]
 #[command(about = "Amiterra (ami): Universal Private Cloud & Autonomous Infrastructure Engine", long_about = None)]
 #[command(propagate_version = true)]
 pub struct Cli {
