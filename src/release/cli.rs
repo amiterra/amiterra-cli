@@ -258,7 +258,7 @@ fn load_keyset(path: Option<&std::path::Path>) -> Result<VendorKeyset> {
 }
 
 /// Fetch release-manifest.json + .sig; return bytes and base URL template for artifacts.
-fn fetch_manifest_pair(manifest_url: &str) -> Result<(Vec<u8>, Vec<u8>, String)> {
+pub fn fetch_manifest_pair(manifest_url: &str) -> Result<(Vec<u8>, Vec<u8>, String)> {
     let mbytes = http_get(manifest_url)?;
     let sig = http_get(&format!("{manifest_url}.sig"))?;
     let base = manifest_url.trim_end_matches("release-manifest.json").trim_end_matches('/').to_string();
@@ -335,7 +335,7 @@ fn read_current_version(store_path: &std::path::Path) -> Option<String> {
         .map(|c| c.version)
 }
 
-fn http_get(url: &str) -> Result<Vec<u8>> {
+pub fn http_get(url: &str) -> Result<Vec<u8>> {
     // Nested tokio runtimes panic; CLI `update` is driven from async_main.
     // Use the current multi-thread handle via block_in_place, else curl.
     if let Ok(handle) = tokio::runtime::Handle::try_current() {

@@ -1,0 +1,91 @@
+= Update, Rollback, and Version Status
+:description: Safe self-update and rollback for the Amiterra CLI
+
+`ami` can update itself with **signed** release artifacts and roll back to the
+last known-good binary. Verification is fail-closed: nothing is installed
+unless the vendor signature and digests match.
+
+== Commands
+
+[cols="1,3", options="header"]
+|===
+| Command | Behavior
+
+| `ami update`
+| Install the latest stable (or report "already current")
+
+| `ami update --check`
+| Report whether an update is available; change nothing
+
+| `ami update --to <version>`
+| Install a specific version (including pre-releases)
+
+| `ami update --to v0.2.0-rc.1 --source github`
+| Install a pre-release from GitHub Releases (e2e / candidates)
+
+| `ami update --rollback`
+| Return to the last known-good version
+
+| `ami update --from <dir>`
+| Install a local signed release directory (offline / air-gapped)
+
+| `ami update --dry-run`
+| Show the plan without installing
+
+| `ami versions`
+| Installed, known-good, digests, and embedded trust status
+|===
+
+`--yes` / `-y` skips confirmations. `--json` prints machine-readable output.
+
+== How verification works
+
+. The release manifest signature is checked against the **embedded public keyset**.
+. Artifact SHA-256 digests must match the signed manifest.
+. The binary is swapped with an atomic rename (no in-place overwrite).
+. Health-check runs (`--version` matches the release). On failure the previous
+   binary is restored automatically.
+
+Private signing keys never ship in the binary or in this repository.
+
+== Versioning
+
+Stable releases use `vMAJOR.MINOR.PATCH`. Pre-releases use
+`vX.Y.Z-alpha.N`, `-beta.N`, or `-rc.N` and are published as GitHub
+pre-releases. Only stable versions are eligible for the `stable` channel used
+by the installer.
+
+== Declarative updates (RuntimeRelease)
+
+Optional file (system installs):
+
+----
+/etc/amiterra/runtime-release.yaml
+----
+
+[source,yaml]
+----
+apiVersion: core.amiterra.io/v1alpha1
+kind: RuntimeRelease
+metadata:
+  name: amiterra-host-daemon
+spec:
+  targetVersion: "v0.2.0"
+  channel: "stable"
+  autoUpgrade: false
+  pinnedDigestSha256: ""
+----
+
+* `autoUpgrade: false` (default) — the daemon only reports that an update is
+  available. You run `ami update`.
+* `autoUpgrade: true` — the daemon runs the same verified update path.
+* `pinnedDigestSha256` — refuse any artifact whose digest does not match.
+
+User-level installs use `~/.amiterra/runtime-release.yaml`. Only the host
+administrator should edit these files.
+
+== See also
+
+* link:safety.adoc[Safety & Reversibility]
+* link:commands.adoc[Command Reference]
+* link:https://github.com/amiterra/amiterra-cli/blob/main/RELEASING.md[RELEASING] (maintainers)

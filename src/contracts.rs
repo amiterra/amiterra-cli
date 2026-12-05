@@ -714,10 +714,19 @@ pub fn print_versions(json: bool) -> anyhow::Result<()> {
     let pins = crate::release::channel_trust::ChannelPins::embedded();
     if json {
         let mut val = serde_json::to_value(&v)?;
+        let store = crate::release::store::UpdateStore::load(
+            &crate::release::update::store_path_for_current_install(),
+        )
+        .unwrap_or_default();
         val["releaseTrust"] = serde_json::json!({
             "vendorKeysetEmbedded": keyset_ok,
             "channelPinsEmbedded": pins.is_ok(),
             "channelPinsSchema": pins.ok().map(|p| p.schema),
+        });
+        val["updateStore"] = serde_json::json!({
+            "current": store.current,
+            "knownGood": store.known_good,
+            "lastEvent": store.history.last(),
         });
         println!("{}", serde_json::to_string_pretty(&val)?);
         return Ok(());
@@ -731,6 +740,24 @@ pub fn print_versions(json: bool) -> anyhow::Result<()> {
         ("AmiSpec schema", v.amispec_schema),
     ];
     Ui::card("Version pins (what the installer actually deploys)", &items);
+    let store = crate::release::store::UpdateStore::load(
+        &crate::release::update::store_path_for_current_install(),
+    )
+    .unwrap_or_default();
+    let mut upd: Vec<(&str, String)> = Vec::new();
+    if let Some(c) = &store.current {
+        upd.push(("installed", format!("{} {}", c.version, c.digest_sha256)));
+    }
+    if let Some(k) = &store.known_good {
+        upd.push(("known-good", format!("{} {}", k.version, k.digest_sha256)));
+    }
+    if let Some(e) = store.history.last() {
+        upd.push(("last event", format!("{} {}", e.event, e.version)));
+    }
+    if !upd.is_empty() {
+        let refs: Vec<(&str, &str)> = upd.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        Ui::card("Update store (ami update / rollback)", &refs);
+    }
     Ui::step_info(
         "Release trust",
         &format!(

@@ -372,6 +372,16 @@ fn set_executable(p: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Store path for the install that hosts the running binary.
+pub fn store_path_for_current_install() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("amiterra"));
+    let dir = exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("/usr/local/bin"));
+    UpdatePaths::resolve(&dir, None).store_path
+}
+
 fn now_rfc3339() -> String {
     // Keep dependency-free: process-uptime-free wall clock via SystemTime.
     let d = std::time::SystemTime::now()

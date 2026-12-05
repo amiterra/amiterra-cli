@@ -71,6 +71,13 @@ if command -v syft >/dev/null 2>&1; then
   syft dir:"${ROOT}" -o spdx-json="${OUT}/sbom.spdx.json" >/dev/null 2>&1 || true
 fi
 
+# Human-readable changelog for the release bundle (Task 0010 publication).
+{
+  echo "# amiterra-cli ${VERSION}"
+  echo
+  git -C "${ROOT}" log --oneline --no-merges -20 2>/dev/null || echo "(no git history)"
+} > "${OUT}/changelog.md"
+
 cat > "${OUT}/build-info.json" <<EOF
 {
   "version": "${VERSION}",

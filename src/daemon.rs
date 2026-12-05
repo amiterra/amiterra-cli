@@ -650,6 +650,19 @@ roles:
     let resolved_pods_dir = resolve_pods_dir(&rules.kubelet.pods_dir);
     start_pod_watcher(resolved_pods_dir, tx.clone());
 
+    // Declarative release reconciler (RuntimeRelease, V6). Never blocks tuning.
+    match crate::release::keyset::VendorKeyset::embedded() {
+        Ok(keyset) => {
+            let paths = crate::release::runtime_poller::paths_for_daemon();
+            tokio::spawn(crate::release::runtime_poller::run_loop(
+                crate::release::runtime_poller::PollerConfig::default(),
+                paths,
+                keyset,
+            ));
+        }
+        Err(e) => error!("RuntimeRelease poller disabled: {e}"),
+    }
+
     // Trigger initial reconciliation on startup
     let _ = tx.send(()).await;
 
