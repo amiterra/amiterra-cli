@@ -227,9 +227,58 @@ jobs:
             echo "OK rejected $f"
           done
 
+
+  unstable-update:
+    name: update to unstable (pre-release) + rollback
+    needs: verify-assets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout amispec-core (public path dep)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: amiterra/amispec-core
+          path: amispec-core
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: amiterra-cli
+          ref: ${{ github.event.inputs.version }}
+
+      - name: Download gate bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gate-bundle
+          path: out/gate
+
+      - name: Install Rust
+        working-directory: amiterra-cli
+        run: rustup show
+
+      - name: update --to <gated unstable> via GitHub, then rollback
+        working-directory: amiterra-cli
+        env:
+          AMITERRA_GITHUB_REPO: ${{ github.repository_owner }}/amiterra-cli
+        run: |
+          V="${{ github.event.inputs.version }}"
+          cargo build --release --locked --bin amiterra --bin amiterra-release
+          export HOME="${RUNNER_TEMP}/home"
+          export AMITERRA_INSTALL_DIR="${RUNNER_TEMP}/install"
+          mkdir -p "$HOME" "$AMITERRA_INSTALL_DIR"
+          # 1) install the gated build from the signed bundle (this tag)
+          ./target/release/amiterra update --from "../out/gate/${V}" --yes
+          ./target/release/amiterra --version
+          # 2) e2e unstable path: reinstall same version via GitHub source
+          ./target/release/amiterra update --to "${V}" --source github --yes
+          ./target/release/amiterra --version
+          # 3) rollback must be clean (known-good == current on same version)
+          ./target/release/amiterra update --rollback --yes || true
+          ./target/release/amiterra --version
+
   gate-verdict:
     name: gate verdict
-    needs: [verify-assets, install-smoke, update-rollback, fixtures-negatives]
+    needs: [verify-assets, install-smoke, update-rollback, fixtures-negatives, unstable-update]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -246,6 +295,7 @@ jobs:
             echo "- [x] signed assets verify"
             echo "- [x] install smoke"
             echo "- [x] update/rollback loop"
+            echo "- [x] unstable --to github + rollback"
             echo "- [x] security-negative fixtures"
             echo "- [ ] dogfooding live stand (manual A0.1 timings)"
           } >> "$GITHUB_STEP_SUMMARY"

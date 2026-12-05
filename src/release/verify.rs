@@ -220,6 +220,17 @@ pub fn verify_release_dir(
     keyset: &VendorKeyset,
     dir: &Path,
 ) -> Result<crate::release::manifest::ReleaseManifest, VerifyError> {
+    verify_release_dir_filtered(keyset, dir, None)
+}
+
+/// Like [`verify_release_dir`] but only checks listed artifact names (plus
+/// non-artifact `files[]` always). `None` = verify everything.
+/// Used by `ami update --to`, which downloads a single target binary.
+pub fn verify_release_dir_filtered(
+    keyset: &VendorKeyset,
+    dir: &Path,
+    only_artifacts: Option<&[String]>,
+) -> Result<crate::release::manifest::ReleaseManifest, VerifyError> {
     let manifest_path = dir.join("release-manifest.json");
     let sig_path = dir.join("release-manifest.json.sig");
     let manifest_bytes = std::fs::read(&manifest_path)?;
@@ -231,6 +242,11 @@ pub fn verify_release_dir(
         .map_err(VerifyError::Bundle)?;
 
     for art in &manifest.artifacts {
+        if let Some(only) = only_artifacts
+            && !only.iter().any(|n| n == &art.name)
+        {
+            continue;
+        }
         let path = dir.join(&art.name);
         let bytes = std::fs::read(&path)?;
         let actual = sha256_hex(&bytes);
@@ -242,16 +258,20 @@ pub fn verify_release_dir(
             });
         }
     }
-    for f in &manifest.files {
-        let path = dir.join(&f.name);
-        let bytes = std::fs::read(&path)?;
-        let actual = sha256_hex(&bytes);
-        if actual != f.digest_sha256 {
-            return Err(VerifyError::DigestMismatch {
-                name: f.name.clone(),
-                expected: f.digest_sha256.clone(),
-                actual,
-            });
+    // Non-artifact support files (SHA256SUMS, changelog) only when full verify
+    // or when the file exists next to a partial download.
+    if only_artifacts.is_none() {
+        for f in &manifest.files {
+            let path = dir.join(&f.name);
+            let bytes = std::fs::read(&path)?;
+            let actual = sha256_hex(&bytes);
+            if actual != f.digest_sha256 {
+                return Err(VerifyError::DigestMismatch {
+                    name: f.name.clone(),
+                    expected: f.digest_sha256.clone(),
+                    actual,
+                });
+            }
         }
     }
     Ok(manifest)

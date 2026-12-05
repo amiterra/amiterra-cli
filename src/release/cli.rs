@@ -3,7 +3,8 @@
 use crate::release::keyset::VendorKeyset;
 use crate::release::store::UpdatePaths;
 use crate::release::update::{
-    install_from_dir, plan_from_manifest, rollback_to_known_good, UpdatePlan, CHANNEL,
+    install_from_dir, install_from_dir_only, plan_from_manifest, rollback_to_known_good,
+    UpdatePlan, CHANNEL,
     DEFAULT_BASE_URL,
 };
 use anyhow::{bail, Context, Result};
@@ -42,6 +43,9 @@ pub struct UpdateArgs {
     /// Override vendor keyset (dev/fixtures only — production uses the embedded pinset)
     #[arg(long)]
     pub keyset: Option<PathBuf>,
+    /// Release source: dist | github (default: auto — GitHub for pre-release --to)
+    #[arg(long, value_name = "dist|github")]
+    pub source: Option<String>,
 }
 
 pub fn handle_update(args: UpdateArgs) -> Result<()> {
@@ -90,48 +94,67 @@ pub fn handle_update(args: UpdateArgs) -> Result<()> {
         return emit(&report, args.json);
     }
 
-    // Channel / --to resolution over HTTPS (install.sh-compatible layout).
+    // Channel / --to resolution. Sources (Design Doc 0036 / e2e unstable flow):
+    //   dist   - get.amiterra.io/dist/<ver>/ (canonical)
+    //   github - GitHub Releases (same signed bytes; used for rc before mirror)
+    // Auto: --to with pre-release or dist 404 falls back to GitHub.
     let channel = args.channel.as_deref().unwrap_or(CHANNEL);
-    let base = std::env::var("AMITERRA_DOMAIN")
+    let dist_base = std::env::var("AMITERRA_DOMAIN")
         .map(|d| format!("https://{d}"))
         .unwrap_or_else(|_| DEFAULT_BASE_URL.to_string());
-    let version_dir = match args.to.as_deref() {
-        Some(v) => v.trim_start_matches('/').to_string(),
-        None => {
-            // Resolve signed channel pointer
-            let url = format!("{base}/dist/channels/{channel}.json");
-            let body = http_get(&url)?;
-            // Channel pointer authenticity: same keyset signs channels/*.json.sig
-            let sig_url = format!("{url}.sig");
-            match http_get(&sig_url) {
-                Ok(sig) => {
-                    crate::release::verify::verify_detached(&keyset, &body, &sig)
-                        .map_err(|e| anyhow::anyhow!("channel pointer verify failed: {e}"))
-                        .context("fail-closed: unsigned/invalid channel pointer")?;
-                }
-                Err(_) if args.check || args.dry_run => {
-                    eprintln!("warn: channel signature missing (dev server?)");
-                }
-                Err(e) => {
-                    bail!("channel signature required for update: {e}");
-                }
+    let github_repo = std::env::var("AMITERRA_GITHUB_REPO")
+        .unwrap_or_else(|_| "amiterra/amiterra-cli".to_string());
+
+    enum Source {
+        Dist { base: String, version: String },
+        GitHub { repo: String, version: String },
+    }
+    let (source, _version_dir) = match args.to.as_deref() {
+        Some(v) => {
+            let ver = v.trim_start_matches('/').to_string();
+            let prerelease = ver.contains('-');
+            let prefer_github = args.source.as_deref() == Some("github")
+                || (prerelease && args.source.as_deref() != Some("dist"));
+            if prefer_github {
+                (Source::GitHub { repo: github_repo.clone(), version: ver.clone() }, ver)
+            } else {
+                (Source::Dist { base: dist_base.clone(), version: ver.clone() }, ver)
             }
-            let v: serde_json::Value =
-                serde_json::from_slice(&body).context("channel pointer json")?;
-            let ver = v
-                .get("version")
-                .and_then(|x| x.as_str())
-                .context("channel pointer has no version")?
-                .to_string();
-            // Prefer manifestPath if present
-            let _manifest_path = v.get("manifestPath").and_then(|x| x.as_str());
-            ver
+        }
+        None => {
+            let ver = resolve_channel(&keyset, &dist_base, channel, args.check || args.dry_run)?;
+            (Source::Dist { base: dist_base.clone(), version: ver.clone() }, ver)
         }
     };
 
-    let manifest_url = format!("{base}/dist/{version_dir}/release-manifest.json");
-    let mbytes = http_get(&manifest_url)?;
-    let sig = http_get(&format!("{manifest_url}.sig"))?;
+    let (mbytes, sig, artifact_url_fmt) = match &source {
+        Source::Dist { base, version } => {
+            let manifest_url = format!("{base}/dist/{version}/release-manifest.json");
+            match fetch_manifest_pair(&manifest_url) {
+                Ok(x) => x,
+                Err(e) if matches!(source_probe(&e), Probe::NotFound) => {
+                    // Dist mirror not yet populated (e.g. rc.8 before deploy-getamiterra)
+                    let gh = Source::GitHub { repo: github_repo.clone(), version: version.clone() };
+                    let url = format!(
+                        "https://github.com/{github_repo}/releases/download/{version}/release-manifest.json"
+                    );
+                    let x = fetch_manifest_pair(&url).with_context(|| {
+                        format!("dist and GitHub both failed for {version}: dist={e}")
+                    })?;
+                    let _ = &gh;
+                    x
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Source::GitHub { repo, version } => {
+            let url = format!(
+                "https://github.com/{repo}/releases/download/{version}/release-manifest.json"
+            );
+            fetch_manifest_pair(&url)?
+        }
+    };
+    let artifact_base = artifact_url_fmt;
     crate::release::verify::verify_detached(&keyset, &mbytes, &sig)
         .map_err(|e| anyhow::anyhow!("manifest verify failed: {e}"))
         .context("fail-closed: release manifest not authentic")?;
@@ -144,8 +167,7 @@ pub fn handle_update(args: UpdateArgs) -> Result<()> {
         current_os(),
         current_arch(),
         current.as_deref(),
-        &base,
-        &version_dir,
+        &artifact_base,
     )?;
 
     let Some(plan) = plan else {
@@ -189,7 +211,7 @@ pub fn handle_update(args: UpdateArgs) -> Result<()> {
     let art = http_get(&plan.url)?;
     std::fs::write(tmp.join(&plan.target_name), &art)?;
 
-    let report = install_from_dir(
+    let report = install_from_dir_only(
         &keyset,
         &tmp,
         &paths,
@@ -197,6 +219,7 @@ pub fn handle_update(args: UpdateArgs) -> Result<()> {
         current_arch(),
         args.yes,
         true,
+        &plan.target_name,
     )?;
     emit(&report, args.json)
 }
@@ -234,6 +257,57 @@ fn load_keyset(path: Option<&std::path::Path>) -> Result<VendorKeyset> {
     VendorKeyset::embedded().map_err(anyhow::Error::msg)
 }
 
+/// Fetch release-manifest.json + .sig; return bytes and base URL template for artifacts.
+fn fetch_manifest_pair(manifest_url: &str) -> Result<(Vec<u8>, Vec<u8>, String)> {
+    let mbytes = http_get(manifest_url)?;
+    let sig = http_get(&format!("{manifest_url}.sig"))?;
+    let base = manifest_url.trim_end_matches("release-manifest.json").trim_end_matches('/').to_string();
+    Ok((mbytes, sig, base))
+}
+
+enum Probe {
+    NotFound,
+    Other,
+}
+
+fn source_probe(err: &anyhow::Error) -> Probe {
+    let s = format!("{err:#}").to_ascii_lowercase();
+    if s.contains("404") || s.contains("not found") {
+        Probe::NotFound
+    } else {
+        Probe::Other
+    }
+}
+
+fn resolve_channel(
+    keyset: &VendorKeyset,
+    base: &str,
+    channel: &str,
+    dry: bool,
+) -> Result<String> {
+    let url = format!("{base}/dist/channels/{channel}.json");
+    let body = http_get(&url)?;
+    let sig_url = format!("{url}.sig");
+    match http_get(&sig_url) {
+        Ok(sig) => {
+            crate::release::verify::verify_detached(keyset, &body, &sig)
+                .map_err(|e| anyhow::anyhow!("channel pointer verify failed: {e}"))
+                .context("fail-closed: unsigned/invalid channel pointer")?;
+        }
+        Err(_) if dry => {
+            eprintln!("warn: channel signature missing (dev server?)");
+        }
+        Err(e) => {
+            bail!("channel signature required for update: {e}");
+        }
+    }
+    let v: serde_json::Value = serde_json::from_slice(&body).context("channel pointer json")?;
+    v.get("version")
+        .and_then(|x| x.as_str())
+        .map(str::to_string)
+        .context("channel pointer has no version")
+}
+
 fn current_os() -> &'static str {
     if cfg!(target_os = "linux") {
         "linux"
@@ -262,28 +336,30 @@ fn read_current_version(store_path: &std::path::Path) -> Option<String> {
 }
 
 fn http_get(url: &str) -> Result<Vec<u8>> {
-    // Prefer reqwest when available in this build; fall back to curl for
-    // environments without an async runtime in this call path.
-    if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        return rt.block_on(async {
-            let client = reqwest::Client::builder()
-                .use_rustls_tls()
-                .https_only(true)
-                .timeout(std::time::Duration::from_secs(60))
-                .build()?;
-            let resp = client.get(url).send().await?;
-            if !resp.status().is_success() {
-                bail!("GET {url} → {}", resp.status());
-            }
-            Ok(resp.bytes().await?.to_vec())
+    // Nested tokio runtimes panic; CLI `update` is driven from async_main.
+    // Use the current multi-thread handle via block_in_place, else curl.
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        return tokio::task::block_in_place(|| {
+            handle.block_on(async {
+                let client = reqwest::Client::builder()
+                    .use_rustls_tls()
+                    .https_only(true)
+                    .timeout(std::time::Duration::from_secs(300))
+                    .build()?;
+                let resp = client.get(url).send().await?;
+                if !resp.status().is_success() {
+                    bail!("GET {url} -> {}", resp.status());
+                }
+                Ok(resp.bytes().await?.to_vec())
+            })
         });
     }
     let out = std::process::Command::new("curl")
-        .args(["--proto", "=https", "--tlsv1.2", "-fsSL", url])
+        .args(["--proto", "=https", "--tlsv1.2", "-fsSL", "--max-time", "300", url])
         .output()
         .context("curl")?;
     if !out.status.success() {
-        bail!("GET {url} failed");
+        bail!("GET {url} failed (curl exit {})", out.status);
     }
     Ok(out.stdout)
 }

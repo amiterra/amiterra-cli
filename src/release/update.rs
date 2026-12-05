@@ -6,7 +6,7 @@
 use crate::release::keyset::VendorKeyset;
 use crate::release::manifest::{ReleaseManifest, SignatureBundle, MANIFEST_SCHEMA};
 use crate::release::store::{UpdatePaths, UpdateStore};
-use crate::release::verify::{sha256_hex, verify_release_dir};
+use crate::release::verify::{sha256_hex, verify_release_dir, verify_release_dir_filtered};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -45,8 +45,7 @@ pub fn plan_from_manifest(
     os: &str,
     arch: &str,
     current: Option<&str>,
-    base_url: &str,
-    version_dir: &str,
+    artifact_base_url: &str,
 ) -> Result<Option<UpdatePlan>> {
     let target = manifest
         .target(os, arch)
@@ -61,7 +60,7 @@ pub fn plan_from_manifest(
         channel: manifest.channel.clone(),
         target_name: target.name.clone(),
         digest_sha256: target.digest_sha256.clone(),
-        url: format!("{base_url}/dist/{version_dir}/{}", target.name),
+        url: format!("{}/{}", artifact_base_url.trim_end_matches('/'), target.name),
         notes_url: None,
     }))
 }
@@ -76,10 +75,51 @@ pub fn install_from_dir(
     yes: bool,
     restart: bool,
 ) -> Result<UpdateReport> {
+    install_from_dir_inner(keyset, release_dir, paths, os, arch, yes, restart, None)
+}
+
+/// `only_artifact`: verify just this target name (downloaded single-binary updates).
+pub fn install_from_dir_only(
+    keyset: &VendorKeyset,
+    release_dir: &Path,
+    paths: &UpdatePaths,
+    os: &str,
+    arch: &str,
+    yes: bool,
+    restart: bool,
+    only_artifact: &str,
+) -> Result<UpdateReport> {
+    install_from_dir_inner(
+        keyset,
+        release_dir,
+        paths,
+        os,
+        arch,
+        yes,
+        restart,
+        Some(only_artifact.to_string()),
+    )
+}
+
+fn install_from_dir_inner(
+    keyset: &VendorKeyset,
+    release_dir: &Path,
+    paths: &UpdatePaths,
+    os: &str,
+    arch: &str,
+    yes: bool,
+    restart: bool,
+    only_artifact: Option<String>,
+) -> Result<UpdateReport> {
     let mut report = UpdateReport::default();
-    let manifest = verify_release_dir(keyset, release_dir)
-        .map_err(|e| anyhow::anyhow!("{e}"))
-        .context("release verification failed (fail-closed: binary not replaced)")?;
+    let manifest = match only_artifact.as_deref() {
+        Some(name) => verify_release_dir_filtered(keyset, release_dir, Some(&[name.to_string()]))
+            .map_err(|e| anyhow::anyhow!("{e}"))
+            .context("release verification failed (fail-closed: binary not replaced)")?,
+        None => verify_release_dir(keyset, release_dir)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+            .context("release verification failed (fail-closed: binary not replaced)")?,
+    };
     report.ev(format!("verified release {}", manifest.version));
     if manifest.yanked && !yes {
         bail!("release {} is yanked; pass --allow-yanked/--yes to override", manifest.version);
@@ -526,10 +566,10 @@ mod tests {
             prev_version: None,
             yanked: false,
         };
-        assert!(plan_from_manifest(&m, "linux", "x86_64", Some("v1.0.0"), "https://x", "v1.0.0")
+        assert!(plan_from_manifest(&m, "linux", "x86_64", Some("v1.0.0"), "https://x/dist/v1.0.0")
             .unwrap()
             .is_none());
-        assert!(plan_from_manifest(&m, "linux", "x86_64", Some("v0.9.0"), "https://x", "v1.0.0")
+        assert!(plan_from_manifest(&m, "linux", "x86_64", Some("v0.9.0"), "https://x/dist/v1.0.0")
             .unwrap()
             .is_some());
     }
