@@ -102,11 +102,14 @@ jobs:
 
       - name: Upload to get.amiterra.io (rsync over SSH)
         env:
+          # Secret material only: the deploy key.
           SSH_KEY: ${{ secrets.GETAMITERRA_SSH_KEY }}
-          SSH_HOST: ${{ secrets.GETAMITERRA_HOST }}
-          SSH_USER: ${{ secrets.GETAMITERRA_USER }}
-          SSH_PORT: ${{ secrets.GETAMITERRA_PORT || '22' }}
-          REMOTE_DIR: ${{ secrets.GETAMITERRA_DIR }}
+          # Non-sensitive config lives in Environment variables (vars.*).
+          # secrets.* fallback keeps older setups working.
+          SSH_HOST: ${{ vars.GETAMITERRA_HOST || secrets.GETAMITERRA_HOST }}
+          SSH_USER: ${{ vars.GETAMITERRA_USER || secrets.GETAMITERRA_USER }}
+          SSH_PORT: ${{ vars.GETAMITERRA_PORT || secrets.GETAMITERRA_PORT || '22' }}
+          REMOTE_DIR: ${{ vars.GETAMITERRA_DIR || secrets.GETAMITERRA_DIR }}
           PROMOTE_STABLE: ${{ github.event.inputs.promote_stable }}
         run: |
           set -euo pipefail
