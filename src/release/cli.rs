@@ -329,8 +329,11 @@ fn current_arch() -> &'static str {
 }
 
 fn read_current_version(_store_path: &std::path::Path) -> Option<String> {
-    // The running binary is the source of truth. The store can lag after
-    // `curl | bash` reinstalls (store still points at an older commit).
+    live_binary_version()
+}
+
+/// Version of the installed binary (source of truth after `curl | bash`).
+pub fn live_binary_version() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let out = std::process::Command::new(exe).arg("--version").output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);

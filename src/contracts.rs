@@ -745,8 +745,11 @@ pub fn print_versions(json: bool) -> anyhow::Result<()> {
     )
     .unwrap_or_default();
     let mut upd: Vec<(&str, String)> = Vec::new();
-    if let Some(c) = &store.current {
-        upd.push(("installed", format!("{} {}", c.version, c.digest_sha256)));
+    let live = crate::release::cli::live_binary_version();
+    if let Some(v) = live {
+        upd.push(("installed (binary)", v));
+    } else if let Some(c) = &store.current {
+        upd.push(("installed (store)", format!("{} {}", c.version, c.digest_sha256)));
     }
     if let Some(k) = &store.known_good {
         upd.push(("known-good", format!("{} {}", k.version, k.digest_sha256)));
