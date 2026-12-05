@@ -5,7 +5,7 @@
 
 **Amiterra** (`ami`) is a single-binary, high-performance engine for autonomous private clouds, bare-metal servers, and edge nodes. Written in Rust, it delivers zero-touch Kubernetes clustering, Cilium eBPF host-routing, and workload-driven host kernel tuning.
 
-**Documentation:** start at [`docs/public/`](docs/public/) — [Quickstart](docs/public/modules/ROOT/pages/quickstart.adoc), [Safety & Reversibility](docs/public/modules/ROOT/pages/safety.adoc), [Command Reference](docs/public/modules/ROOT/pages/commands.adoc), [FAQ](docs/public/modules/ROOT/pages/faq.adoc).
+**Documentation:** start at [`docs/public/`](docs/public/) — [Quickstart](docs/public/modules/ROOT/pages/quickstart.adoc), [Safety & Reversibility](docs/public/modules/ROOT/pages/safety.adoc), [Command Reference](docs/public/modules/ROOT/pages/commands.adoc), [FAQ](docs/public/modules/ROOT/pages/faq.adoc). Maintainers: [RELEASING](RELEASING.md) (pre-release → stable train).
 
 **Safe by default:** optional layers (performance tuning, GitOps) are opt-in and reversible; join tokens are never printed in install output; deploy keys are generated on the node and never leave it; dangerous kernel parameters are refused by guardrails. Details: [Safety & Reversibility](docs/public/modules/ROOT/pages/safety.adoc).
 
