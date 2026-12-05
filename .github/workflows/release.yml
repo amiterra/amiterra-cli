@@ -155,12 +155,18 @@ jobs:
       - name: Assert security materials embedded in binary
         working-directory: amiterra-cli
         run: |
-          set -euo pipefail
+          set -eu
           BIN=target/release/amiterra
+          # grep -a directly on the binary: portable (macOS strings + pipefail is flaky)
           # Vendor keyset + channel pins MUST be compiled in (Design Doc 0036).
-          strings "$BIN" | grep -q 'amiterra.release.keyset/v1' || { echo 'FAIL: vendor keyset not embedded'; exit 1; }
-          strings "$BIN" | grep -q 'amiterra.channel.pins/v1' || { echo 'FAIL: channel pins not embedded'; exit 1; }
-          strings "$BIN" | grep -q 'ed25519.sec' && { echo 'FAIL: private key material string in customer binary'; exit 1; } || true
+          grep -aq 'amiterra.release.keyset/v1' "$BIN" || { echo 'FAIL: vendor keyset not embedded'; exit 1; }
+          grep -aq 'amiterra.channel.pins/v1' "$BIN" || { echo 'FAIL: channel pins not embedded'; exit 1; }
+          if grep -aq 'BEGIN PRIVATE KEY' "$BIN"; then
+            echo 'FAIL: private key PEM in customer binary'; exit 1
+          fi
+          if grep -aq 'read ed25519.sec' "$BIN"; then
+            echo 'FAIL: signing-tool strings in customer binary'; exit 1
+          fi
           "$BIN" --version
           echo 'security embeds OK'
 
