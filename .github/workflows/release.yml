@@ -286,11 +286,60 @@ jobs:
             --key-dir "${KEY_DIR}"
           rm -rf "${KEY_DIR}"
 
+      - name: Sign stable channel pointer (stable tags only)
+        if: ${{ !contains(steps.ver.outputs.version, '-') }}
+        working-directory: amiterra-cli
+        env:
+          RELEASE_ED25519_SEC: ${{ secrets.RELEASE_ED25519_SEC }}
+          RELEASE_VENDOR_KEYS_JSON: ${{ secrets.RELEASE_VENDOR_KEYS_JSON }}
+        run: |
+          set -euo pipefail
+          VER="${{ steps.ver.outputs.version }}"
+          KEY_DIR="${RUNNER_TEMP}/release-keys"
+          mkdir -p "${KEY_DIR}" "../out/release/${VER}/../channels"
+          printf '%s' "${RELEASE_ED25519_SEC}" > "${KEY_DIR}/ed25519.sec"
+          chmod 600 "${KEY_DIR}/ed25519.sec"
+          printf '%s' "${RELEASE_VENDOR_KEYS_JSON}" > "${KEY_DIR}/vendor_keys.json"
+          CH=../out/channels
+          mkdir -p "${CH}"
+          DIGEST="$(sha256sum "../out/release/${VER}/release-manifest.json" | awk '{print $1}')"
+          cat > "${CH}/stable.json" <<EOF
+          {
+            "schema": "amiterra.release.channel/v1",
+            "channel": "stable",
+            "version": "${VER}",
+            "releasedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "manifestPath": "dist/${VER}/release-manifest.json",
+            "manifestDigestSha256": "${DIGEST}"
+          }
+          EOF
+          python3 -c 'import pathlib;p=pathlib.Path("'"${CH}"'/stable.json");p.write_text("\n".join(l.lstrip() for l in p.read_text().splitlines())+"\n")'
+          ./target/release/amiterra-release sign-file --dir "${CH}/stable.json" --key-dir "${KEY_DIR}"
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          ch = Path("../out/channels/stable.json")
+          data = ch.read_bytes()
+          sig = json.loads(Path(str(ch)+".sig").read_text())
+          assert sig["signed"] == "sha256:" + hashlib.sha256(data).hexdigest()
+          print("stable.json signed OK")
+          PY
+          rm -rf "${KEY_DIR}"
+
       - name: Upload signed release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-signed
           path: out/release/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload signed channel (stable tags only)
+        if: ${{ !contains(steps.ver.outputs.version, '-') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-channel
+          path: out/channels/
           if-no-files-found: error
           retention-days: 14
 
@@ -324,6 +373,13 @@ jobs:
         with:
           name: release-signed
           path: out/release
+
+      - name: Download signed channel (stable only)
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-channel
+          path: out/channels
 
       - name: Resolve versions
         id: ver
@@ -470,6 +526,8 @@ jobs:
             out/release/${{ steps.ver.outputs.version }}/release-manifest.json.sig
             out/release/${{ steps.ver.outputs.version }}/SHA256SUMS
             out/release/${{ steps.ver.outputs.version }}/SHA256SUMS.sig
+            out/channels/stable.json
+            out/channels/stable.json.sig
 
       - name: Summary
         run: |

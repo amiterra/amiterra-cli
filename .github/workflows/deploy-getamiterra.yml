@@ -1,15 +1,12 @@
 # Manual delivery of an *already signed* release to get.amiterra.io.
 #
-# Trust split (no signing key in the deploy environment):
-#   sign-channel  (environment: release)     — signs dist/channels/stable.json
-#   deliver       (environment: production)  — rsync only pre-signed bytes
+# This workflow NEVER signs anything and never uses the `release` environment.
+# The vendor key is used only in `release.yml` (sign job + stable channel
+# pointer). Here we only verify and copy pre-signed bytes.
 #
-# Remote layout (Environment `production` variables):
-#   GETAMITERRA_DIR   e.g. /home/getamiterra/get.amiterra.io  (may be a symlink)
-#   GETAMITERRA_USER  e.g. getamiterra
-#   GETAMITERRA_HOST  e.g. get.amiterra.io
-#   GETAMITERRA_PORT  optional (default 22)
-#   GETAMITERRA_SSH_KEY (secret) — deploy key only
+# Environment `production` variables:
+#   GETAMITERRA_DIR / GETAMITERRA_HOST / GETAMITERRA_USER / GETAMITERRA_PORT
+# Secret: GETAMITERRA_SSH_KEY
 #
 #   $GETAMITERRA_DIR/
 #     install.sh
@@ -22,10 +19,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Signed version to deliver (e.g. v0.1.1 or v0.1.1-rc.2)"
+        description: "Signed version to deliver (e.g. v0.1.1)"
         required: true
       promote_stable:
-        description: "Also write channels/stable.json (only for stable versions)"
+        description: "Also copy pre-signed channels/stable.json (stable versions only)"
         type: boolean
         default: false
 
@@ -37,119 +34,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # ------------------------------------------------------------------
-  # Optional: sign the stable channel pointer. Vendor key stays in `release`.
-  # ------------------------------------------------------------------
-  sign-channel:
-    name: sign stable channel pointer
-    if: ${{ github.event.inputs.promote_stable == 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: release
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
-    steps:
-      - name: Checkout amispec-core (public path dep)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: amiterra/amispec-core
-          path: amispec-core
-
-      - name: Checkout amiterra-cli
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: amiterra-cli
-
-      - name: Validate SemVer
-        id: ver
-        run: |
-          V="${{ github.event.inputs.version }}"
-          if ! echo "$V" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "promote_stable requires a stable version (vX.Y.Z), got $V"
-            exit 1
-          fi
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-
-      - name: Install Rust
-        working-directory: amiterra-cli
-        run: rustup show
-
-      - name: Build signing tool
-        working-directory: amiterra-cli
-        run: cargo build --release --locked --bin amiterra-release
-
-      - name: Sign channels/stable.json
-        working-directory: amiterra-cli
-        env:
-          RELEASE_ED25519_SEC: ${{ secrets.RELEASE_ED25519_SEC }}
-          RELEASE_VENDOR_KEYS_JSON: ${{ secrets.RELEASE_VENDOR_KEYS_JSON }}
-        run: |
-          set -euo pipefail
-          V="${{ steps.ver.outputs.version }}"
-          KEY_DIR="${RUNNER_TEMP}/release-keys"
-          mkdir -p "${KEY_DIR}" out/channels
-          printf '%s' "${RELEASE_ED25519_SEC}" > "${KEY_DIR}/ed25519.sec"
-          chmod 600 "${KEY_DIR}/ed25519.sec"
-          printf '%s' "${RELEASE_VENDOR_KEYS_JSON}" > "${KEY_DIR}/vendor_keys.json"
-
-          # Digest of the published manifest (best effort; signature is authoritative)
-          MANIFEST_DIGEST=""
-          if command -v curl >/dev/null 2>&1; then
-            curl -fsSL --max-time 60 \
-              "https://github.com/${{ github.repository_owner }}/amiterra-cli/releases/download/${V}/release-manifest.json" \
-              -o /tmp/release-manifest.json || true
-            if [ -s /tmp/release-manifest.json ]; then
-              MANIFEST_DIGEST="$(sha256sum /tmp/release-manifest.json | awk '{print $1}')"
-            fi
-          fi
-
-          cat > out/channels/stable.json <<EOF
-          {
-            "schema": "amiterra.release.channel/v1",
-            "channel": "stable",
-            "version": "${V}",
-            "releasedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "manifestPath": "dist/${V}/release-manifest.json",
-            "manifestDigestSha256": "${MANIFEST_DIGEST}"
-          }
-          EOF
-          # strip leading spaces from heredoc
-          python3 -c 'import pathlib; p=pathlib.Path("out/channels/stable.json"); p.write_text("\n".join(l.lstrip() for l in p.read_text().splitlines())+"\n")'
-
-          ./target/release/amiterra-release sign-file --dir "out/channels/stable.json" --key-dir "${KEY_DIR}"
-
-          # Detached-bundle sanity: signed digest must match file bytes.
-          python3 - <<'PY'
-          import hashlib, json
-          from pathlib import Path
-          data = Path("out/channels/stable.json").read_bytes()
-          sig = json.loads(Path("out/channels/stable.json.sig").read_text())
-          want = "sha256:" + hashlib.sha256(data).hexdigest()
-          assert sig["signed"] == want, (sig["signed"], want)
-          assert sig["signatures"], "no signatures"
-          print("stable.json signature bundle OK")
-          PY
-          rm -rf "${KEY_DIR}"
-          ls -la out/channels
-
-      - name: Upload signed channel artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: signed-channel
-          path: out/channels/
-          if-no-files-found: error
-          retention-days: 7
-
-  # ------------------------------------------------------------------
-  # Deliver pre-signed bytes only. No vendor signing key here.
-  # ------------------------------------------------------------------
   deliver:
-    name: deliver to get.amiterra.io
-    needs: [sign-channel]
-    if: ${{ always() && (needs.sign-channel.result == 'success' || needs.sign-channel.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: production
@@ -167,7 +52,7 @@ jobs:
         with:
           path: amiterra-cli
 
-      - name: Resolve version
+      - name: Resolve and validate version
         id: ver
         run: |
           V="${{ github.event.inputs.version }}"
@@ -185,7 +70,7 @@ jobs:
       - name: Block unstable -> stable channel
         if: ${{ github.event.inputs.promote_stable == 'true' && steps.ver.outputs.stable == 'false' }}
         run: |
-          echo "Refusing to promote pre-release ${{ github.event.inputs.version }}"
+          echo "Refusing to promote pre-release ${{ github.event.inputs.version }} to channels/stable.json"
           exit 1
 
       - name: Download signed assets from GitHub Release
@@ -200,7 +85,19 @@ jobs:
             --pattern 'amiterra-cli-*' \
             --pattern 'release-manifest.json*' \
             --pattern 'SHA256SUMS*'
-          ls -la "out/deliver/${V}"
+          if [ "${{ github.event.inputs.promote_stable }}" = "true" ]; then
+            gh release download "$V" \
+              -R "${{ github.repository_owner }}/amiterra-cli" \
+              --dir "out/channels" \
+              --pattern 'stable.json' \
+              --pattern 'stable.json.sig'
+            # channel files live at repo root of release assets
+            if [ ! -f out/channels/stable.json ]; then
+              echo "stable.json not found in release assets — was this a stable tag build?"
+              exit 1
+            fi
+          fi
+          ls -la "out/deliver/${V}" out/channels 2>/dev/null || true
 
       - name: Verify signatures (fail-closed)
         working-directory: amiterra-cli
@@ -209,13 +106,6 @@ jobs:
           rustup show
           cargo build --release --locked --bin amiterra-release
           ./target/release/amiterra-release verify --dir "../out/deliver/${V}"
-
-      - name: Download signed channel pointer (if promoted)
-        if: ${{ github.event.inputs.promote_stable == 'true' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: signed-channel
-          path: out/channels
 
       - name: Upload to get.amiterra.io (rsync over SSH)
         env:
@@ -261,13 +151,9 @@ jobs:
             "${SSH_USER}@${SSH_HOST}:${TARGET_DIR}/install.sh"
 
           if [ "${PROMOTE_STABLE}" = "true" ]; then
-            if [ ! -f out/channels/stable.json ] || [ ! -f out/channels/stable.json.sig ]; then
-              echo "signed channel artifact missing — refusing to promote"
-              exit 1
-            fi
             rsync -avz -e "ssh ${SSH_OPTS}" out/channels/ \
               "${SSH_USER}@${SSH_HOST}:${TARGET_DIR}/dist/channels/"
-            echo "Promoted dist/channels/stable.json -> ${V}"
+            echo "Promoted pre-signed dist/channels/stable.json -> ${V}"
           fi
 
           echo "Delivered ${V} to ${SSH_HOST}:${TARGET_DIR}"
@@ -278,8 +164,6 @@ jobs:
           {
             echo "## get.amiterra.io deliver ${V}"
             echo ""
-            echo "- source: GitHub Release \`${V}\` (signed)"
-            echo "- verify: amiterra-release verify (fail-closed)"
+            echo "- source: GitHub Release (pre-signed; no signing key in this workflow)"
             echo "- promote_stable: ${{ github.event.inputs.promote_stable }}"
-            echo "- signing key used only in job sign-channel (environment release)"
           } >> "$GITHUB_STEP_SUMMARY"
