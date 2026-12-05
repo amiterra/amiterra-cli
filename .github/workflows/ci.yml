@@ -33,6 +33,10 @@ jobs:
         with:
           repository: amiterra/foundation
           path: foundation-src
+          # Private monorepo: GITHUB_TOKEN from amiterra-cli cannot read it.
+          # Create a fine-grained PAT (Contents: Read on amiterra/foundation)
+          # and store it as repo secret FOUNDATION_TOKEN in amiterra-cli.
+          token: ${{ secrets.FOUNDATION_TOKEN }}
 
       - name: Checkout amiterra-cli
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
