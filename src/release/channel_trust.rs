@@ -9,8 +9,14 @@ use serde::{Deserialize, Serialize};
 pub const PINS_SCHEMA: &str = "amiterra.channel.pins/v1";
 
 /// Embedded channel pinset (public). May be a test-only pinset until F6.
+///
+/// `#[used]` keeps the string in the linked binary (dead-code elimination
+/// would otherwise drop it while only this module references it).
 pub const EMBEDDED_CHANNEL_PINS_JSON: &str =
     include_str!("../../assets/release/channel-pins.json");
+
+#[used]
+static KEEP_CHANNEL_PINS_IN_BINARY: &str = EMBEDDED_CHANNEL_PINS_JSON;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChannelPins {

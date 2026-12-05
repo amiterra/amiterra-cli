@@ -709,8 +709,17 @@ pub fn print_registry(json: bool, section: Option<&str>) -> anyhow::Result<()> {
 pub fn print_versions(json: bool) -> anyhow::Result<()> {
     use crate::ui::Ui;
     let v = versions();
+    // Release integrity surface (Design Doc 0036): prove trust material is in-binary.
+    let keyset_ok = crate::release::keyset::VendorKeyset::embedded().is_ok();
+    let pins = crate::release::channel_trust::ChannelPins::embedded();
     if json {
-        println!("{}", serde_json::to_string_pretty(&v)?);
+        let mut val = serde_json::to_value(&v)?;
+        val["releaseTrust"] = serde_json::json!({
+            "vendorKeysetEmbedded": keyset_ok,
+            "channelPinsEmbedded": pins.is_ok(),
+            "channelPinsSchema": pins.ok().map(|p| p.schema),
+        });
+        println!("{}", serde_json::to_string_pretty(&val)?);
         return Ok(());
     }
     let items = [
@@ -722,6 +731,13 @@ pub fn print_versions(json: bool) -> anyhow::Result<()> {
         ("AmiSpec schema", v.amispec_schema),
     ];
     Ui::card("Version pins (what the installer actually deploys)", &items);
+    Ui::step_info(
+        "Release trust",
+        &format!(
+            "vendor keyset embedded: {keyset_ok}; channel pins embedded: {}",
+            pins.is_ok()
+        ),
+    );
     Ui::step_info(
         "Compatibility",
         "plan against these pins — see `ami contracts --section versions`",
