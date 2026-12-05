@@ -8,9 +8,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Major action rewrites (v4 -> v7) need manual review first.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: cargo
-    directory: /
+    directory: /amiterra-cli
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

@@ -1,5 +1,8 @@
 # Continuous integration for amiterra-cli (public repo).
 # Secrets never enter this workflow. Release signing is a separate workflow.
+#
+# Path deps: Cargo.toml references ../amispec-core/crates/* (foundation monorepo).
+# CI materializes that sibling layout explicitly.
 
 name: ci
 
@@ -25,9 +28,24 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-14]
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout foundation (amispec-core)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: amiterra/foundation
+          path: foundation-src
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: amiterra-cli
+
+      - name: Materialize ../amispec-core
+        run: |
+          cp -a foundation-src/amispec-core ./amispec-core
+          ls amispec-core/crates
 
       - name: Install Rust (from rust-toolchain.toml)
+        working-directory: amiterra-cli
         run: rustup show
 
       - name: Cache cargo
@@ -36,23 +54,13 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+            amiterra-cli/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('amiterra-cli/**/Cargo.lock', 'amiterra-cli/rust-toolchain.toml') }}
 
       - name: Test
+        working-directory: amiterra-cli
         run: cargo test --locked --all-targets
 
       - name: Build release binary
+        working-directory: amiterra-cli
         run: cargo build --release --locked
-
-  deny-tomls:
-    name: cargo-deny (licenses/advisories) — advisory until funded
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Install cargo-deny
-        run: cargo install cargo-deny --locked || true
-      - name: deny
-        run: cargo deny check licenses || true

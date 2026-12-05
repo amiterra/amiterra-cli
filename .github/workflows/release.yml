@@ -1,17 +1,17 @@
 # Official release pipeline for amiterra-cli (public repo).
-# Design Doc 0036 [[gha-signing]] — SLSA-oriented build → attest → sign → publish.
+# Design Doc 0036 [[gha-signing]] — SLSA-oriented build -> attest -> sign -> publish.
+#
+# Layout note: Cargo.toml uses path deps ../amispec-core/crates/* (foundation).
+# Every job materializes that sibling layout before running cargo.
 #
 # Trust split:
-#   build/attest : no signing secrets (compromised build cannot steal the key)
-#   sign         : GitHub Environment `release` + required reviewers (dual-control)
-#   publish      : contents:write only after sign+attest succeeded
+#   build/attest : no signing secrets
+#   sign         : GitHub Environment `release` + required reviewers
+#   publish      : contents:write only after sign+attest
 #
-# Secrets (Environment `release` only — NOT repository secrets):
-#   RELEASE_ED25519_SEC       contents of ed25519.sec (base64 seed from keygen)
-#   RELEASE_VENDOR_KEYS_JSON  public vendor keyset JSON (must match assets/release/vendor_keys.json)
-#
-# After publish, promote channels/stable.json via scripts/release/promote-channel.sh
-# (separate manual step / workflow) so "latest stable" is an explicit release event.
+# Secrets (Environment `release` only):
+#   RELEASE_ED25519_SEC       contents of ed25519.sec (base64 seed)
+#   RELEASE_VENDOR_KEYS_JSON  public vendor keyset JSON
 
 name: release
 
@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing git tag to release (e.g. v0.1.0)"
+        description: "Existing git tag to release (e.g. v0.1.0-rc.1)"
         required: true
 
 permissions:
@@ -35,17 +35,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # ------------------------------------------------------------------ test
   test:
     name: test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout foundation (amispec-core)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          repository: amiterra/foundation
+          path: foundation-src
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: amiterra-cli
           fetch-depth: 0
 
-      - name: Install Rust (rust-toolchain.toml)
+      - name: Materialize ../amispec-core
+        run: cp -a foundation-src/amispec-core ./amispec-core
+
+      - name: Install Rust
+        working-directory: amiterra-cli
         run: rustup show
 
       - name: Cache cargo
@@ -54,13 +65,13 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: cargo-release-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+            amiterra-cli/target
+          key: cargo-release-${{ runner.os }}-${{ hashFiles('amiterra-cli/Cargo.lock', 'amiterra-cli/rust-toolchain.toml') }}
 
-      - name: Test (all targets)
+      - name: Test
+        working-directory: amiterra-cli
         run: cargo test --locked --all-targets
 
-  # ------------------------------------------------------------------ build
   build:
     name: build ${{ matrix.target }}
     needs: test
@@ -71,24 +82,28 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            target: linux-x86_64
             artifact: amiterra-cli-linux-x86_64
           - os: ubuntu-24.04-arm
-            target: linux-aarch64
             artifact: amiterra-cli-linux-aarch64
           - os: macos-14
-            target: darwin-aarch64
             artifact: amiterra-cli-darwin-aarch64
           - os: macos-13
-            target: darwin-x86_64
             artifact: amiterra-cli-darwin-x86_64
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout foundation (amispec-core)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          repository: amiterra/foundation
+          path: foundation-src
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: amiterra-cli
           fetch-depth: 0
 
-      - name: Install Rust (rust-toolchain.toml)
-        run: rustup show
+      - name: Materialize ../amispec-core
+        run: cp -a foundation-src/amispec-core ./amispec-core
 
       - name: Resolve version
         id: ver
@@ -99,19 +114,23 @@ jobs:
             echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Validate SemVer (stable vX.Y.Z | unstable vX.Y.Z-rc.N / -beta.N / -alpha.N)
+      - name: Validate SemVer
         run: |
           V="${{ steps.ver.outputs.version }}"
           if ! echo "$V" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
             echo "Invalid release tag: $V"
-            echo "Use v0.1.0 (stable) or v0.1.0-rc.1 / v0.1.0-beta.2 / v0.1.0-alpha.0 (unstable)"
+            echo "Use v0.1.0 (stable) or v0.1.0-rc.1 / v0.1.0-beta.2 / v0.1.0-alpha.0"
             exit 1
           fi
           if echo "$V" | grep -q '-'; then
-            echo "Unstable (semver pre-release) — GitHub Release will be Pre-release"
+            echo "Unstable (semver pre-release)"
           else
             echo "Stable version"
           fi
+
+      - name: Install Rust
+        working-directory: amiterra-cli
+        run: rustup show
 
       - name: Cache cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -119,32 +138,29 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: cargo-release-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+            amiterra-cli/target
+          key: cargo-rel-${{ runner.os }}-${{ matrix.artifact }}-${{ hashFiles('amiterra-cli/Cargo.lock', 'amiterra-cli/rust-toolchain.toml') }}
 
       - name: Build client binary
+        working-directory: amiterra-cli
         run: |
           cargo build --release --locked --bin amiterra
           strip target/release/amiterra || true
 
       - name: Stage artifact
         run: |
-          mkdir -p "out/stage"
-          cp target/release/amiterra "out/stage/${{ matrix.artifact }}"
+          mkdir -p out/stage
+          cp amiterra-cli/target/release/amiterra "out/stage/${{ matrix.artifact }}"
           chmod +x "out/stage/${{ matrix.artifact }}"
-          ls -la out/stage
 
       - name: Upload stage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
         with:
-          name: stage-${{ matrix.target }}
+          name: stage-${{ matrix.artifact }}
           path: out/stage/
           if-no-files-found: error
           retention-days: 7
 
-  # --------------------------------------------------------------- attest
-  # SLSA provenance attestation (GitHub Artifact Attestations).
-  # Independent of vendor Ed25519 signing: two complementary trust layers.
   attest:
     name: attest provenance
     needs: build
@@ -167,25 +183,30 @@ jobs:
           subject-path: |
             out/stages/amiterra-cli-*
 
-  # ----------------------------------------------------------------- sign
-  # Vendor release signatures (Ed25519 dual-policy from Design Doc 0036).
-  # Secrets live ONLY here, behind Environment `release` + required reviewers.
   sign:
     name: sign release
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     environment: release
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout foundation (amispec-core)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          repository: amiterra/foundation
+          path: foundation-src
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: amiterra-cli
           fetch-depth: 0
 
-      - name: Install Rust (rust-toolchain.toml)
-        run: rustup show
+      - name: Materialize ../amispec-core
+        run: cp -a foundation-src/amispec-core ./amispec-core
 
       - name: Resolve version
         id: ver
@@ -196,7 +217,12 @@ jobs:
             echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Install Rust
+        working-directory: amiterra-cli
+        run: rustup show
+
       - name: Build signing tool (no secrets in this step)
+        working-directory: amiterra-cli
         run: cargo build --release --locked --bin amiterra-release
 
       - name: Download stages
@@ -219,20 +245,20 @@ jobs:
           fi
           ls -la
 
-      - name: Sign + verify (fail-closed)
+      - name: Sign and verify (fail-closed)
+        working-directory: amiterra-cli
         env:
           RELEASE_ED25519_SEC: ${{ secrets.RELEASE_ED25519_SEC }}
           RELEASE_VENDOR_KEYS_JSON: ${{ secrets.RELEASE_VENDOR_KEYS_JSON }}
         run: |
           VER="${{ steps.ver.outputs.version }}"
-          # Materialize key dir in $RUNNER_TEMP (never in the workspace tree)
           KEY_DIR="${RUNNER_TEMP}/release-keys"
           mkdir -p "${KEY_DIR}"
           printf '%s' "${RELEASE_ED25519_SEC}" > "${KEY_DIR}/ed25519.sec"
           chmod 600 "${KEY_DIR}/ed25519.sec"
           printf '%s' "${RELEASE_VENDOR_KEYS_JSON}" > "${KEY_DIR}/vendor_keys.json"
           bash scripts/release/sign-release.sh \
-            --dir "out/release/${VER}" \
+            --dir "../out/release/${VER}" \
             --version "${VER}" \
             --key-dir "${KEY_DIR}"
           rm -rf "${KEY_DIR}"
@@ -245,7 +271,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # --------------------------------------------------------------- publish
   publish:
     name: github release
     needs: [sign, attest]
@@ -256,7 +281,19 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout foundation (amispec-core)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: amiterra/foundation
+          path: foundation-src
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: amiterra-cli
+
+      - name: Materialize ../amispec-core
+        run: cp -a foundation-src/amispec-core ./amispec-core
 
       - name: Resolve version
         id: ver
@@ -273,10 +310,16 @@ jobs:
           name: release-signed
           path: out/release
 
+      - name: Install Rust
+        working-directory: amiterra-cli
+        run: rustup show
+
       - name: Verify before publish
+        working-directory: amiterra-cli
         run: |
           VER="${{ steps.ver.outputs.version }}"
-          bash scripts/release/verify-release.sh --dir "out/release/${VER}"
+          cargo build --release --locked --bin amiterra-release
+          bash scripts/release/verify-release.sh --dir "../out/release/${VER}"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.4.0
@@ -285,7 +328,6 @@ jobs:
           name: ${{ steps.ver.outputs.version }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          # SemVer pre-release (vX.Y.Z-rc.N / -alpha.N / -beta.N) → GitHub "Pre-release"
           prerelease: ${{ contains(steps.ver.outputs.version, '-') }}
           files: |
             out/release/${{ steps.ver.outputs.version }}/amiterra-cli-*
@@ -302,10 +344,4 @@ jobs:
             echo ""
             echo "Signed artifacts published with vendor Ed25519 keyset."
             echo "Provenance: GitHub Artifact Attestations (SLSA)."
-            echo ""
-            echo "Next (manual promote — Design Doc 0036):"
-            echo '```'
-            echo "make release-verify VERSION=${VER}"
-            echo "promote-channel.sh --version ${VER} --out dist/channels"
-            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

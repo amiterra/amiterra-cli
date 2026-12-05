@@ -33,7 +33,19 @@ jobs:
     timeout-minutes: 30
     environment: production
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout foundation (amispec-core)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: amiterra/foundation
+          path: foundation-src
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: amiterra-cli
+
+      - name: Materialize ../amispec-core
+        run: cp -a foundation-src/amispec-core ./amispec-core
 
       - name: Validate version string (semver / semver-pre-release)
         run: |
@@ -76,11 +88,12 @@ jobs:
             --pattern 'SHA256SUMS*'
 
       - name: Verify signatures (fail-closed)
+        working-directory: amiterra-cli
         run: |
           V="${{ github.event.inputs.version }}"
           # Reuse the same verify core as the client
           cargo build --release --locked --bin amiterra-release
-          ./target/release/amiterra-release verify --dir "out/deliver/${V}"
+          ./target/release/amiterra-release verify --dir "../out/deliver/${V}"
 
       - name: Upload to get.amiterra.io (rsync over SSH)
         env:
@@ -106,12 +119,12 @@ jobs:
           rsync -avz -e "ssh ${SSH_OPTS}" "out/deliver/${V}/" \
             "${SSH_USER}@${SSH_HOST}:${REMOTE_DIR}/dist/${V}/"
           # install.sh from this repo (thin courier)
-          rsync -avz -e "ssh ${SSH_OPTS}" scripts/install.sh \
+          rsync -avz -e "ssh ${SSH_OPTS}" amiterra-cli/scripts/install.sh \
             "${SSH_USER}@${SSH_HOST}:${REMOTE_DIR}/install.sh"
 
           if [ "${PROMOTE_STABLE}" = "true" ]; then
             mkdir -p "out/channels"
-            bash scripts/release/promote-channel.sh --version "${V}" --out "out/channels"
+            bash scripts/release/promote-channel.sh --version "${V}" --out "../out/channels"
             rsync -avz -e "ssh ${SSH_OPTS}" "out/channels/" \
               "${SSH_USER}@${SSH_HOST}:${REMOTE_DIR}/dist/channels/"
             echo "Promoted stable.json → ${V}"

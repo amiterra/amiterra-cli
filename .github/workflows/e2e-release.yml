@@ -1,14 +1,14 @@
-# E2E gate for a *built* signed release before cutting a stable tag.
+# E2E gate for a built signed release before cutting a stable tag.
 #
-# Flow (Design Doc 0036 / Task 0010):
-#   1. rc.N  -> release workflow -> GitHub Pre-release (signed)
-#   2. THIS workflow on that version -> prove install/update/rollback/verify
-#   3. Only after gate is green -> tag vX.Y.Z (stable) -> deploy-getamiterra promote_stable
+# Flow:
+#   rc.N -> release workflow (signed Pre-release)
+#        -> THIS workflow on that version
+#        -> dogfooding (manual A0.1)
+#        -> tag vX.Y.Z (stable) -> deploy-getamiterra promote_stable
 #
-# Does not rebuild release binaries: consumes GitHub Release assets (same bytes
-# customers will get). Signing secrets are not required here.
+# Consumes GitHub Release assets (same bytes as customers). No signing secrets.
 
-name: "e2e-release"
+name: e2e-release
 
 on:
   workflow_dispatch:
@@ -26,15 +26,26 @@ concurrency:
 
 jobs:
   verify-assets:
-    name: "verify signed assets"
+    name: verify signed assets
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout foundation (amispec-core)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          repository: amiterra/foundation
+          path: foundation-src
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: amiterra-cli
           ref: ${{ github.event.inputs.version }}
 
-      - name: "Download release assets"
+      - name: Materialize ../amispec-core
+        run: cp -a foundation-src/amispec-core ./amispec-core
+
+      - name: Download release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -45,49 +56,61 @@ jobs:
             --pattern 'amiterra-cli-*' --pattern 'release-manifest.json*' --pattern 'SHA256SUMS*'
           ls -la "out/gate/${V}"
 
-      - name: "Verify with amiterra-release (fail-closed)"
+      - name: Verify with amiterra-release (fail-closed)
+        working-directory: amiterra-cli
         run: |
           V="${{ github.event.inputs.version }}"
           rustup show
           cargo build --release --locked --bin amiterra-release
-          ./target/release/amiterra-release verify --dir "out/gate/${V}"
+          ./target/release/amiterra-release verify --dir "../out/gate/${V}"
 
-      - name: "Upload gate bundle"
+      - name: Upload gate bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
         with:
-          name: "gate-bundle"
+          name: gate-bundle
           path: out/gate/
           retention-days: 7
 
   install-smoke:
-    name: "install smoke (${{ matrix.os }})"
+    name: install smoke (${{ matrix.os }})
     needs: verify-assets
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-14]
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout foundation (amispec-core)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          repository: amiterra/foundation
+          path: foundation-src
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: amiterra-cli
           ref: ${{ github.event.inputs.version }}
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+      - name: Materialize ../amispec-core
+        run: cp -a foundation-src/amispec-core ./amispec-core
+
+      - name: Download gate bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
         with:
-          name: "gate-bundle"
+          name: gate-bundle
           path: out/gate
 
-      - name: "Resolve target triple"
+      - name: Resolve target
         id: t
         run: |
           OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
-          case "$OS" in darwin) OS=darwin ;; esac
           ARCH="$(uname -m)"
           case "$ARCH" in x86_64|amd64) ARCH=x86_64 ;; aarch64|arm64) ARCH=aarch64 ;; esac
           echo "artifact=amiterra-cli-${OS}-${ARCH}" >> "$GITHUB_OUTPUT"
 
-      - name: "Install into sandbox and run health"
+      - name: Install into sandbox and run health
         run: |
           V="${{ github.event.inputs.version }}"
           ART="${{ steps.t.outputs.artifact }}"
@@ -98,98 +121,130 @@ jobs:
           cp "${ROOT}/${ART}" "${AMITERRA_INSTALL_DIR}/amiterra"
           chmod +x "${AMITERRA_INSTALL_DIR}/amiterra"
           "${AMITERRA_INSTALL_DIR}/amiterra" --version
-          # negative: tampered install must fail
-          rustup show >/dev/null 2>&1 || true
+
+      - name: Negative - tampered bundle rejected
+        working-directory: amiterra-cli
+        run: |
+          V="${{ github.event.inputs.version }}"
+          rustup show
           cargo build --release --locked --bin amiterra-release
-          echo evil >> "${ROOT}/${ART}"
-          if ./target/release/amiterra-release verify --dir "${ROOT}"; then
-            echo "FAIL: tampered bundle accepted"; exit 1
+          echo evil >> "../out/gate/${V}/${{ steps.t.outputs.artifact }}"
+          if ./target/release/amiterra-release verify --dir "../out/gate/${V}"; then
+            echo "FAIL: tampered bundle accepted"
+            exit 1
           fi
           echo "negative verify OK"
 
   update-rollback:
-    name: "update + rollback loop"
+    name: update and rollback loop
     needs: verify-assets
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout foundation (amispec-core)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          repository: amiterra/foundation
+          path: foundation-src
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: amiterra-cli
           ref: ${{ github.event.inputs.version }}
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+      - name: Materialize ../amispec-core
+        run: cp -a foundation-src/amispec-core ./amispec-core
+
+      - name: Download gate bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
         with:
-          name: "gate-bundle"
+          name: gate-bundle
           path: out/gate
 
-      - name: "Install Rust"
+      - name: Install Rust
+        working-directory: amiterra-cli
         run: rustup show
 
-      - name: "Unit + integration tests on this tag"
+      - name: Unit and integration tests
+        working-directory: amiterra-cli
         run: cargo test --locked --all-targets
 
-      - name: "update -> update -> rollback against local bundles"
+      - name: update then rollback against gated bundle
+        working-directory: amiterra-cli
         run: |
           V="${{ github.event.inputs.version }}"
           cargo build --release --locked --bin amiterra --bin amiterra-release
           export HOME="${RUNNER_TEMP}/home"
           export AMITERRA_INSTALL_DIR="${RUNNER_TEMP}/install"
           mkdir -p "$HOME" "$AMITERRA_INSTALL_DIR"
-
-          # Use the gated binary as the "currently installed" one
-          cp "out/gate/${V}/amiterra-cli-linux-x86_64" "${AMITERRA_INSTALL_DIR}/amiterra"
+          cp "../out/gate/${V}/amiterra-cli-linux-x86_64" "${AMITERRA_INSTALL_DIR}/amiterra"
           chmod +x "${AMITERRA_INSTALL_DIR}/amiterra"
-
-          # Build two local signed dirs from fixtures keyset? Prefer real gated dir:
-          ./target/release/amiterra update --from "out/gate/${V}" --yes
-          ./target/release/amiterra update --from "out/gate/${V}" --yes || true
-          # rollback is no-op when known-good == current on single version; still must succeed or exit cleanly
+          ./target/release/amiterra update --from "../out/gate/${V}" --yes
           ./target/release/amiterra update --rollback --yes || true
           "${AMITERRA_INSTALL_DIR}/amiterra" --version
 
   fixtures-negatives:
-    name: "release fixtures (security negatives)"
+    name: security-negative fixtures
     needs: verify-assets
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout foundation (amispec-core)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          repository: amiterra/foundation
+          path: foundation-src
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          path: amiterra-cli
           ref: ${{ github.event.inputs.version }}
-      - name: "Install Rust"
+
+      - name: Materialize ../amispec-core
+        run: cp -a foundation-src/amispec-core ./amispec-core
+
+      - name: Install Rust
+        working-directory: amiterra-cli
         run: rustup show
-      - name: "Unit tests for release modules"
+
+      - name: Release unit tests
+        working-directory: amiterra-cli
         run: cargo test --locked --lib release
-      - name: "fixtures must reject"
+
+      - name: Fixtures must reject
+        working-directory: amiterra-cli
         run: |
           cargo build --release --locked --bin amiterra-release
           B=./target/release/amiterra-release
           $B verify --dir scripts/release/fixtures/good
           for f in bad-signature wrong-digest unknown-alg; do
             if $B verify --dir "scripts/release/fixtures/$f" 2>/dev/null; then
-              echo "FAIL: $f accepted"; exit 1
+              echo "FAIL: $f accepted"
+              exit 1
             fi
             echo "OK rejected $f"
           done
 
   gate-verdict:
-    name: "gate verdict"
+    name: gate verdict
     needs: [verify-assets, install-smoke, update-rollback, fixtures-negatives]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: "Pass"
+      - name: Pass
         run: |
           V="${{ github.event.inputs.version }}"
           {
             echo "## E2E gate PASSED for ${V}"
             echo ""
-            echo "Safe to cut stable tag **without** pre-release suffix,"
+            echo "Safe to cut stable tag without pre-release suffix,"
             echo "then run deploy-getamiterra with promote_stable=true."
             echo ""
             echo "Checklist before stable:"
             echo "- [x] signed assets verify"
-            echo "- [x] install smoke (linux/arm + macOS)"
+            echo "- [x] install smoke"
             echo "- [x] update/rollback loop"
             echo "- [x] security-negative fixtures"
             echo "- [ ] dogfooding live stand (manual A0.1 timings)"
