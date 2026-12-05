@@ -41,13 +41,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout amispec-core (public path dep)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: amiterra/amispec-core
           path: amispec-core
 
       - name: Checkout amiterra-cli
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: amiterra-cli
           fetch-depth: 0
@@ -85,19 +85,19 @@ jobs:
             artifact: amiterra-cli-linux-x86_64
           - os: ubuntu-24.04-arm
             artifact: amiterra-cli-linux-aarch64
-          - os: macos-14
+          - os: macos-latest
             artifact: amiterra-cli-darwin-aarch64
-          - os: macos-13
+          - os: macos-15-intel
             artifact: amiterra-cli-darwin-x86_64
     steps:
       - name: Checkout amispec-core (public path dep)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: amiterra/amispec-core
           path: amispec-core
 
       - name: Checkout amiterra-cli
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: amiterra-cli
           fetch-depth: 0
@@ -154,7 +154,7 @@ jobs:
           chmod +x "out/stage/${{ matrix.artifact }}"
 
       - name: Upload stage
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stage-${{ matrix.artifact }}
           path: out/stage/
@@ -172,7 +172,7 @@ jobs:
       attestations: write
     steps:
       - name: Download all stages
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: out/stages
           merge-multiple: true
@@ -194,13 +194,13 @@ jobs:
       id-token: write
     steps:
       - name: Checkout amispec-core (public path dep)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: amiterra/amispec-core
           path: amispec-core
 
       - name: Checkout amiterra-cli
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: amiterra-cli
           fetch-depth: 0
@@ -226,7 +226,7 @@ jobs:
         run: cargo build --release --locked --bin amiterra-release
 
       - name: Download stages
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: out/stage
           pattern: stage-*
@@ -264,7 +264,7 @@ jobs:
           rm -rf "${KEY_DIR}"
 
       - name: Upload signed release
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-signed
           path: out/release/
@@ -282,13 +282,13 @@ jobs:
       attestations: write
     steps:
       - name: Checkout amispec-core (public path dep)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: amiterra/amispec-core
           path: amispec-core
 
       - name: Checkout amiterra-cli
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: amiterra-cli
 
@@ -305,7 +305,7 @@ jobs:
           fi
 
       - name: Download signed release
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.1.8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-signed
           path: out/release
@@ -322,7 +322,7 @@ jobs:
           bash scripts/release/verify-release.sh --dir "../out/release/${VER}"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.4.0
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ steps.ver.outputs.version }}
           name: ${{ steps.ver.outputs.version }}
