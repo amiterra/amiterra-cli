@@ -107,7 +107,7 @@ main() {
     VENDOR_PUB_PEM="${TMP_DIR}/vendor-pub.pem"
     cat > "${VENDOR_PUB_PEM}" <<'PKEY'
 -----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAPegjv4/XJcGei7AtfYEpIqSg44fNLuoIK9i/fb1zuzU=
+MCowBQYDK2VwAyEAQpIBBYjPQCdtcP63aJtMwJJdV7CMJVFiN8in6e2d9Fo=
 -----END PUBLIC KEY-----
 PKEY
 

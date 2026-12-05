@@ -3,9 +3,16 @@
 # Source of truth: GitHub Release assets from amiterra/amiterra-cli (signed).
 # This workflow never holds signing keys — it only verifies and publishes.
 #
-# Version selection is explicit (workflow_dispatch input), not "whatever is latest".
-# Unstable tags (semver pre-release) are refused for the `stable` channel pointer;
-# they can still be copied to dist/<ver>/ for inspection.
+# Remote layout (Environment `production`):
+#   GETAMITERRA_DIR  e.g. /home/getamiterra/get.amiterra.io  (may be a symlink)
+#   GETAMITERRA_USER e.g. getamiterra
+#   GETAMITERRA_HOST e.g. amiterra.dev
+#   GETAMITERRA_PORT optional (default 22)
+#
+#   $GETAMITERRA_DIR/
+#     install.sh
+#     dist/channels/stable.json[.sig]
+#     dist/vX.Y.Z/amiterra-cli-*, release-manifest.json*, SHA256SUMS*
 
 name: deploy-getamiterra
 
@@ -44,18 +51,15 @@ jobs:
         with:
           path: amiterra-cli
 
-      # Cargo.toml expects ../amispec-core beside amiterra-cli — already true
-      # because both repos are checked out as siblings in the workspace root.
-
-      - name: Validate version string (semver / semver-pre-release)
+      - name: Validate version string (SemVer / SemVer pre-release)
+        id: ver
         run: |
           V="${{ github.event.inputs.version }}"
-          if ! echo "$V" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "Invalid version: $V (expected vMAJOR.MINOR.PATCH[-prerelease])"
+          if ! echo "$V" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
+            echo "Invalid version: $V (expected vMAJOR.MINOR.PATCH[-phase.N])"
             exit 1
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
-        id: ver
 
       - name: Classify channel (stable vs pre-release)
         id: ch
@@ -65,10 +69,10 @@ jobs:
             echo "stable=true" >> "$GITHUB_OUTPUT"
           else
             echo "stable=false" >> "$GITHUB_OUTPUT"
-            echo "Pre-release version ($V): stable channel promotion will be blocked unless input is ignored."
+            echo "Pre-release $V: stable channel promotion is blocked"
           fi
 
-      - name: Block unstable → stable channel
+      - name: Block unstable -> stable channel
         if: ${{ github.event.inputs.promote_stable == 'true' && steps.ch.outputs.stable == 'false' }}
         run: |
           echo "Refusing to promote pre-release ${{ github.event.inputs.version }} to channels/stable.json"
@@ -86,12 +90,13 @@ jobs:
             --pattern 'amiterra-cli-*' \
             --pattern 'release-manifest.json*' \
             --pattern 'SHA256SUMS*'
+          ls -la "out/deliver/${V}"
 
       - name: Verify signatures (fail-closed)
         working-directory: amiterra-cli
         run: |
           V="${{ github.event.inputs.version }}"
-          # Reuse the same verify core as the client
+          rustup show
           cargo build --release --locked --bin amiterra-release
           ./target/release/amiterra-release verify --dir "../out/deliver/${V}"
 
@@ -101,35 +106,55 @@ jobs:
           SSH_HOST: ${{ secrets.GETAMITERRA_HOST }}
           SSH_USER: ${{ secrets.GETAMITERRA_USER }}
           SSH_PORT: ${{ secrets.GETAMITERRA_PORT || '22' }}
-          REMOTE_DIR: ${{ secrets.GETAMITERRA_DIR || '/var/www/get.amiterra.io' }}
+          REMOTE_DIR: ${{ secrets.GETAMITERRA_DIR }}
           PROMOTE_STABLE: ${{ github.event.inputs.promote_stable }}
         run: |
-          V="${{ github.event.inputs.version }}"
-          if [ -z "${SSH_KEY}" ] || [ -z "${SSH_HOST}" ]; then
-            echo "Missing GETAMITERRA_SSH_KEY / GETAMITERRA_HOST secrets — deliver skipped (dry)."
-            echo "Layout verified; wire SSH secrets to publish."
+          set -euo pipefail
+          V="${{ steps.ver.outputs.version }}"
+          if [ -z "${SSH_KEY}" ] || [ -z "${SSH_HOST}" ] || [ -z "${SSH_USER}" ] || [ -z "${REMOTE_DIR}" ]; then
+            echo "Missing GETAMITERRA_SSH_KEY / GETAMITERRA_HOST / GETAMITERRA_USER / GETAMITERRA_DIR"
             ls -la "out/deliver/${V}"
-            exit 0
+            exit 1
           fi
+
           install -m 600 /dev/null "${RUNNER_TEMP}/id_ed25519"
           printf '%s\n' "${SSH_KEY}" > "${RUNNER_TEMP}/id_ed25519"
           chmod 600 "${RUNNER_TEMP}/id_ed25519"
-          SSH_OPTS="-o StrictHostKeyChecking=accept-new -p ${SSH_PORT} -i ${RUNNER_TEMP}/id_ed25519"
-          ssh ${SSH_OPTS} "${SSH_USER}@${SSH_HOST}" "mkdir -p '${REMOTE_DIR}/dist/${V}'"
+
+          mkdir -p "${HOME}/.ssh"
+          chmod 700 "${HOME}/.ssh"
+          # Trust-on-first-use for the distribution host (no interactive prompt in CI).
+          ssh-keyscan -p "${SSH_PORT}" -H "${SSH_HOST}" >> "${HOME}/.ssh/known_hosts" 2>/dev/null || true
+          if [ ! -s "${HOME}/.ssh/known_hosts" ]; then
+            echo "ssh-keyscan produced no host key for ${SSH_HOST} — failing closed"
+            exit 1
+          fi
+
+          SSH_OPTS="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=${HOME}/.ssh/known_hosts -p ${SSH_PORT} -i ${RUNNER_TEMP}/id_ed25519"
+
+          # Resolve symlink target if REMOTE_DIR is a link (e.g. -> /var/www/get.amiterra.io)
+          TARGET_DIR="${REMOTE_DIR}"
+          RESOLVED="$(ssh ${SSH_OPTS} "${SSH_USER}@${SSH_HOST}" "readlink -f '${REMOTE_DIR}' 2>/dev/null || echo '${REMOTE_DIR}'")"
+          if [ -n "${RESOLVED}" ]; then
+            TARGET_DIR="${RESOLVED}"
+          fi
+          echo "Remote dir: ${REMOTE_DIR} -> ${TARGET_DIR}"
+
+          ssh ${SSH_OPTS} "${SSH_USER}@${SSH_HOST}" "mkdir -p '${TARGET_DIR}/dist/${V}' '${TARGET_DIR}/dist/channels'"
           rsync -avz -e "ssh ${SSH_OPTS}" "out/deliver/${V}/" \
-            "${SSH_USER}@${SSH_HOST}:${REMOTE_DIR}/dist/${V}/"
-          # install.sh from this repo (thin courier)
+            "${SSH_USER}@${SSH_HOST}:${TARGET_DIR}/dist/${V}/"
           rsync -avz -e "ssh ${SSH_OPTS}" amiterra-cli/scripts/install.sh \
-            "${SSH_USER}@${SSH_HOST}:${REMOTE_DIR}/install.sh"
+            "${SSH_USER}@${SSH_HOST}:${TARGET_DIR}/install.sh"
 
           if [ "${PROMOTE_STABLE}" = "true" ]; then
             mkdir -p "out/channels"
-            bash scripts/release/promote-channel.sh --version "${V}" --out "../out/channels"
+            bash amiterra-cli/scripts/release/promote-channel.sh --version "${V}" --out "out/channels"
             rsync -avz -e "ssh ${SSH_OPTS}" "out/channels/" \
-              "${SSH_USER}@${SSH_HOST}:${REMOTE_DIR}/dist/channels/"
-            echo "Promoted stable.json → ${V}"
+              "${SSH_USER}@${SSH_HOST}:${TARGET_DIR}/dist/channels/"
+            echo "Promoted dist/channels/stable.json -> ${V}"
           fi
-          echo "Delivered ${V} to get.amiterra.io"
+
+          echo "Delivered ${V} to ${SSH_HOST}:${TARGET_DIR}"
 
       - name: Summary
         run: |
@@ -138,8 +163,6 @@ jobs:
             echo "## get.amiterra.io deliver ${V}"
             echo ""
             echo "- source: GitHub Release \`${V}\` (signed)"
-            echo "- verify: \`amiterra-release verify\` (fail-closed)"
+            echo "- verify: amiterra-release verify (fail-closed)"
             echo "- promote_stable: ${{ github.event.inputs.promote_stable }}"
-            echo ""
-            echo "Install/upgrade now resolves this version only after stable promote."
           } >> "$GITHUB_STEP_SUMMARY"

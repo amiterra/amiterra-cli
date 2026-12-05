@@ -329,10 +329,23 @@ fn current_arch() -> &'static str {
 }
 
 fn read_current_version(store_path: &std::path::Path) -> Option<String> {
-    crate::release::store::UpdateStore::load(store_path)
+    if let Some(v) = crate::release::store::UpdateStore::load(store_path)
         .ok()?
         .current
         .map(|c| c.version)
+    {
+        return Some(v);
+    }
+    // Fresh installs (curl | bash) may not have a store yet — fall back to the binary.
+    let exe = std::env::current_exe().ok()?;
+    let out = std::process::Command::new(exe).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let ver = text.lines().next()?.trim().split_whitespace().last()?;
+    if ver.starts_with('v') {
+        Some(ver.to_string())
+    } else {
+        Some(format!("v{ver}"))
+    }
 }
 
 pub fn http_get(url: &str) -> Result<Vec<u8>> {

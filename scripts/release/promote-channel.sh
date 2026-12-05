@@ -32,6 +32,8 @@ if [ -z "${KEY_DIR}" ]; then
 fi
 
 MANIFEST="${ROOT}/out/release/${VERSION}/release-manifest.json"
+[ -f "${MANIFEST}" ] || MANIFEST="${ROOT}/out/deliver/${VERSION}/release-manifest.json"
+[ -f "${MANIFEST}" ] || MANIFEST=""
 MANIFEST_DIGEST=""
 if [ -f "${MANIFEST}" ]; then
   if command -v sha256sum >/dev/null 2>&1; then
@@ -52,5 +54,5 @@ cat > "${OUT_DIR}/stable.json" <<EOF
 }
 EOF
 
-"${AMI}" release sign-file --dir "${OUT_DIR}/stable.json" --key-dir "${KEY_DIR}"
+"${AMI}" sign-file --dir "${OUT_DIR}/stable.json" --key-dir "${KEY_DIR}"
 echo "==> Promoted ${VERSION} → ${OUT_DIR}/stable.json (+ stable.json.sig)"
