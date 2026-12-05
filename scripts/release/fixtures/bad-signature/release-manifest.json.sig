@@ -1,11 +1,11 @@
 {
   "schema": "amiterra.release.signature/v1",
   "signed": "sha256:14661a4ed6dda043eb2411e0d7ddf5473088fc10e41248288c9d3598f6758b8a",
-  "keyset_id": "amiterra-release-2026-dev",
+  "keyset_id": "amiterra-fixtures-2026",
   "signatures": [
     {
       "alg": "ed25519",
-      "keyId": "ed25519:68f554116d25ceaa",
+      "keyId": "ed25519:73295bb1ef80b5a8",
       "sig": "AAAAAAAA"
     }
   ]

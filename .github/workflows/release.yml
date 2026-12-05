@@ -362,9 +362,10 @@ jobs:
         working-directory: amiterra-cli
         run: |
           B=./target/release/amiterra-release
-          $B verify --dir scripts/release/fixtures/good
+          KS=scripts/release/fixtures/vendor_keys.json
+          $B verify --dir scripts/release/fixtures/good --keyset "$KS"
           for f in bad-signature wrong-digest unknown-alg; do
-            if $B verify --dir "scripts/release/fixtures/$f" 2>/dev/null; then
+            if $B verify --dir "scripts/release/fixtures/$f" --keyset "$KS" 2>/dev/null; then
               echo "FAIL: $f accepted"; exit 1
             fi
           done

@@ -1,0 +1,17 @@
+{
+  "schema": "amiterra.release.keyset/v1",
+  "keysetId": "amiterra-fixtures-2026",
+  "thresholdPolicy": {
+    "ed25519": 1
+  },
+  "keys": [
+    {
+      "keyId": "ed25519:73295bb1ef80b5a8",
+      "alg": "ed25519",
+      "pubkey": "qcwF6C3h/aduXzKOFpBSpSYvUQvQ0ZxB6zOO5hsv7D0=",
+      "status": "active",
+      "notBefore": null,
+      "notAfter": null
+    }
+  ]
+}
