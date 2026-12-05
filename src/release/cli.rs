@@ -328,15 +328,9 @@ fn current_arch() -> &'static str {
     }
 }
 
-fn read_current_version(store_path: &std::path::Path) -> Option<String> {
-    if let Some(v) = crate::release::store::UpdateStore::load(store_path)
-        .ok()?
-        .current
-        .map(|c| c.version)
-    {
-        return Some(v);
-    }
-    // Fresh installs (curl | bash) may not have a store yet — fall back to the binary.
+fn read_current_version(_store_path: &std::path::Path) -> Option<String> {
+    // The running binary is the source of truth. The store can lag after
+    // `curl | bash` reinstalls (store still points at an older commit).
     let exe = std::env::current_exe().ok()?;
     let out = std::process::Command::new(exe).arg("--version").output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
