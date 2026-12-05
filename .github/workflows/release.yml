@@ -152,6 +152,18 @@ jobs:
           strip target/release/amiterra || true
           ./target/release/amiterra --version
 
+      - name: Assert security materials embedded in binary
+        working-directory: amiterra-cli
+        run: |
+          set -euo pipefail
+          BIN=target/release/amiterra
+          # Vendor keyset + channel pins MUST be compiled in (Design Doc 0036).
+          strings "$BIN" | grep -q 'amiterra.release.keyset/v1' || { echo 'FAIL: vendor keyset not embedded'; exit 1; }
+          strings "$BIN" | grep -q 'amiterra.channel.pins/v1' || { echo 'FAIL: channel pins not embedded'; exit 1; }
+          strings "$BIN" | grep -q 'ed25519.sec' && { echo 'FAIL: private key material string in customer binary'; exit 1; } || true
+          "$BIN" --version
+          echo 'security embeds OK'
+
       - name: Stage artifact
         run: |
           mkdir -p out/stage
@@ -276,9 +288,120 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+
+  e2e-gate:
+    name: e2e gate (update/rollback + security)
+    needs: [sign]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout amispec-core (public path dep)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: amiterra/amispec-core
+          path: amispec-core
+
+      - name: Checkout amiterra-cli
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: amiterra-cli
+          fetch-depth: 0
+
+      - name: Install Rust
+        working-directory: amiterra-cli
+        run: rustup show
+
+      - name: Download signed release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signed
+          path: out/release
+
+      - name: Resolve versions
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            NEW="${{ github.event.inputs.tag }}"
+          else
+            NEW="${GITHUB_REF_NAME}"
+          fi
+          echo "new=${NEW}" >> "$GITHUB_OUTPUT"
+          # Previous published release (for update -> rollback e2e)
+          PREV="$(gh release list -R ${{ github.repository_owner }}/amiterra-cli --limit 20 \
+            --json tagName,isPrerelease \
+            --jq '[.[] | select(.tagName != env.NEW)] | .[0].tagName' 2>/dev/null || true)"
+          echo "prev=${PREV}" >> "$GITHUB_OUTPUT"
+          echo "new=$NEW prev=$PREV"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ github.ref_name }}
+
+      - name: Build CLI (same version embed as release)
+        working-directory: amiterra-cli
+        env:
+          AMITERRA_RELEASE_VERSION: ${{ steps.ver.outputs.new }}
+        run: |
+          cargo build --release --locked --bin amiterra --bin amiterra-release
+          cargo test --locked --all-targets
+
+      - name: Full verify of signed bundle
+        working-directory: amiterra-cli
+        run: |
+          NEW="${{ steps.ver.outputs.new }}"
+          ./target/release/amiterra-release verify --dir "../out/release/${NEW}"
+
+      - name: Security fixtures must reject
+        working-directory: amiterra-cli
+        run: |
+          B=./target/release/amiterra-release
+          $B verify --dir scripts/release/fixtures/good
+          for f in bad-signature wrong-digest unknown-alg; do
+            if $B verify --dir "scripts/release/fixtures/$f" 2>/dev/null; then
+              echo "FAIL: $f accepted"; exit 1
+            fi
+          done
+
+      - name: Update previous -> new -> rollback
+        working-directory: amiterra-cli
+        env:
+          AMITERRA_GITHUB_REPO: ${{ github.repository_owner }}/amiterra-cli
+        run: |
+          set -euo pipefail
+          NEW="${{ steps.ver.outputs.new }}"
+          PREV="${{ steps.ver.outputs.prev }}"
+          export HOME="${RUNNER_TEMP}/home"
+          export AMITERRA_INSTALL_DIR="${RUNNER_TEMP}/install"
+          mkdir -p "$HOME" "$AMITERRA_INSTALL_DIR"
+          AMI=./target/release/amiterra
+
+          if [ -n "$PREV" ] && [ "$PREV" != "$NEW" ]; then
+            echo "Installing previous $PREV from GitHub (e2e update base)"
+            $AMI update --to "$PREV" --source github --yes
+          else
+            echo "No previous release — install new from signed bundle as base"
+            $AMI update --from "../out/release/${NEW}" --yes
+          fi
+          "$AMITERRA_INSTALL_DIR/amiterra" --version
+
+          echo "Updating to $NEW (signed bundle — exact release bytes)"
+          $AMI update --from "../out/release/${NEW}" --yes
+          "$AMITERRA_INSTALL_DIR/amiterra" --version | tee /tmp/ver-new
+          grep -q "${NEW#v}" /tmp/ver-new || grep -q "$NEW" /tmp/ver-new
+
+          echo "Rollback to known-good (previous)"
+          $AMI update --rollback --yes
+          "$AMITERRA_INSTALL_DIR/amiterra" --version
+
+          echo "Update again to $NEW (idempotent path)"
+          $AMI update --from "../out/release/${NEW}" --yes
+          "$AMITERRA_INSTALL_DIR/amiterra" --version
+          echo 'e2e-gate: update/rollback/update OK'
+
   publish:
     name: github release
-    needs: [sign, attest]
+    needs: [sign, attest, e2e-gate]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
