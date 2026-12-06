@@ -31,14 +31,18 @@ enum Cmd {
     Keygen {
         out_dir: PathBuf,
         keyset_id: String,
+        n_keys: u32,
+        threshold: u32,
     },
     Sign {
         dir: PathBuf,
         key_dir: PathBuf,
+        key_dirs: Vec<PathBuf>,
     },
     SignFile {
         file: PathBuf,
         key_dir: PathBuf,
+        key_dirs: Vec<PathBuf>,
     },
     Verify {
         dir: PathBuf,
@@ -58,6 +62,9 @@ fn parse(argv: &[String]) -> Result<Cmd> {
     }
     let cmd = argv[0].as_str();
     let mut key_dir = PathBuf::from(".");
+    let mut key_dirs: Vec<PathBuf> = Vec::new();
+    let mut n_keys: u32 = 3;
+    let mut threshold: u32 = 2;
     let mut dir = PathBuf::from(".");
     let mut out_dir = PathBuf::from("./keys-out");
     let mut keyset_id = "amiterra-release-2026".to_string();
@@ -79,6 +86,19 @@ fn parse(argv: &[String]) -> Result<Cmd> {
             "--key-dir" => {
                 i += 1;
                 key_dir = PathBuf::from(argv.get(i).context("--key-dir")?);
+                key_dirs.push(key_dir.clone());
+            }
+            "--n" => {
+                i += 1;
+                n_keys = argv.get(i).context("--n")?.parse().context("--n")?;
+            }
+            "--threshold" => {
+                i += 1;
+                threshold = argv
+                    .get(i)
+                    .context("--threshold")?
+                    .parse()
+                    .context("--threshold")?;
             }
             "--keyset-id" => {
                 i += 1;
@@ -105,9 +125,18 @@ fn parse(argv: &[String]) -> Result<Cmd> {
         i += 1;
     }
     Ok(match cmd {
-        "keygen" => Cmd::Keygen { out_dir, keyset_id },
-        "sign" => Cmd::Sign { dir, key_dir },
-        "sign-file" => Cmd::SignFile { file: dir, key_dir },
+        "keygen" => Cmd::Keygen {
+            out_dir,
+            keyset_id,
+            n_keys,
+            threshold,
+        },
+        "sign" => Cmd::Sign {
+            dir,
+            key_dir,
+            key_dirs,
+        },
+        "sign-file" => Cmd::SignFile { file: dir, key_dir, key_dirs },
         "verify" => Cmd::Verify { dir, keyset },
         "manifest" => {
             if version.is_empty() {
@@ -141,9 +170,36 @@ fn handle(cmd: Cmd) -> Result<()> {
             );
             Ok(())
         }
-        Cmd::Keygen { out_dir, keyset_id } => keygen(&out_dir, &keyset_id),
-        Cmd::Sign { dir, key_dir } => sign_dir(&dir, &key_dir),
-        Cmd::SignFile { file, key_dir } => sign_one(&file, &key_dir),
+        Cmd::Keygen {
+            out_dir,
+            keyset_id,
+            n_keys,
+            threshold,
+        } => keygen(&out_dir, &keyset_id, n_keys, threshold),
+        Cmd::Sign {
+            dir,
+            key_dir,
+            key_dirs,
+        } => {
+            let dirs = if key_dirs.is_empty() {
+                vec![key_dir]
+            } else {
+                key_dirs
+            };
+            sign_dir(&dir, &dirs)
+        }
+        Cmd::SignFile {
+            file,
+            key_dir,
+            key_dirs,
+        } => {
+            let dirs = if key_dirs.is_empty() {
+                vec![key_dir]
+            } else {
+                key_dirs
+            };
+            sign_one(&file, &dirs)
+        }
         Cmd::Verify { dir, keyset } => verify_cmd(&dir, keyset.as_deref()),
         Cmd::Manifest {
             dir,
@@ -154,43 +210,80 @@ fn handle(cmd: Cmd) -> Result<()> {
     }
 }
 
-fn keygen(out_dir: &Path, keyset_id: &str) -> Result<()> {
-    std::fs::create_dir_all(out_dir)?;
-    let seed = random_32();
-    let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
-    let pk = sk.verifying_key();
-    let pk_bytes = pk.to_bytes();
-    let key_id = format!("{}:{}", ALG_ED25519, &sha256_hex(&pk_bytes)[..16]);
+fn keygen(out_dir: &Path, keyset_id: &str, n_keys: u32, threshold: u32) -> Result<()> {
+    use amiterra::release::keyset::{KeyStatus, VendorKey};
+    use amiterra::release::signing::{generate_ml_dsa65, SigningMaterial};
+    use amiterra::release::verify::{ALG_ED25519, ALG_ML_DSA_65};
 
-    let pk_b64 = base64::engine::general_purpose::STANDARD.encode(pk_bytes);
+    if !(1..=n_keys).contains(&threshold) {
+        bail!("threshold must satisfy 1 <= threshold <= n_keys (got {threshold}/{n_keys})");
+    }
+    std::fs::create_dir_all(out_dir)?;
+    let mut keys = Vec::new();
+
+    for i in 1..=n_keys {
+        let dir = out_dir.join(format!("key{i}"));
+        std::fs::create_dir_all(&dir)?;
+
+        // Ed25519
+        let seed = random_32();
+        let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let pk_b64 = base64::engine::general_purpose::STANDARD
+            .encode(sk.verifying_key().to_bytes());
+        let e_id = format!(
+            "{}:{}",
+            ALG_ED25519,
+            &sha256_hex(&sk.verifying_key().to_bytes())[..16]
+        );
+        std::fs::write(dir.join("ed25519.pub"), format!("{pk_b64}\n"))?;
+        let e_sec = dir.join("ed25519.sec");
+        std::fs::write(&e_sec, base64::engine::general_purpose::STANDARD.encode(seed))?;
+        set_mode(&e_sec, 0o600)?;
+        keys.push(VendorKey {
+            key_id: e_id.clone(),
+            alg: ALG_ED25519.into(),
+            pubkey: pk_b64,
+            status: KeyStatus::Active,
+            not_before: None,
+            not_after: None,
+        });
+
+        // ML-DSA-65 (dual-alg AND)
+        let (mat, m_seed) = generate_ml_dsa65()?;
+        let m_id = mat.key_id();
+        let m_pub = mat.public_b64();
+        let m_sec = dir.join("ml-dsa-65.sec");
+        std::fs::write(
+            &m_sec,
+            base64::engine::general_purpose::STANDARD.encode(&m_seed),
+        )?;
+        set_mode(&m_sec, 0o600)?;
+        let _ = matches!(&mat, SigningMaterial::MlDsa65(_));
+        keys.push(VendorKey {
+            key_id: m_id,
+            alg: ALG_ML_DSA_65.into(),
+            pubkey: m_pub,
+            status: KeyStatus::Active,
+            not_before: None,
+            not_after: None,
+        });
+    }
+
     let mut th = std::collections::BTreeMap::new();
-    th.insert(ALG_ED25519.to_string(), 1u32);
+    th.insert(ALG_ED25519.to_string(), threshold);
+    th.insert(ALG_ML_DSA_65.to_string(), threshold);
     let ks = VendorKeyset {
         schema: KEYSET_SCHEMA.into(),
         keyset_id: keyset_id.to_string(),
         threshold_policy: th,
-        keys: vec![VendorKey {
-            key_id: key_id.clone(),
-            alg: ALG_ED25519.into(),
-            pubkey: pk_b64.clone(),
-            status: amiterra::release::keyset::KeyStatus::Active,
-            not_before: None,
-            not_after: None,
-        }],
+        keys,
     };
     std::fs::write(out_dir.join("vendor_keys.json"), serde_json::to_string_pretty(&ks)?)?;
-    std::fs::write(out_dir.join("ed25519.pub"), format!("{pk_b64}\n"))?;
-    let sk_path = out_dir.join("ed25519.sec");
-    std::fs::write(&sk_path, base64::engine::general_purpose::STANDARD.encode(seed))?;
-    set_mode(&sk_path, 0o600)?;
     println!("keyset id : {keyset_id}");
-    println!("key id    : {key_id}");
+    println!("policy    : threshold {threshold}-of-{n_keys} per alg (ed25519 AND ml-dsa-65)");
     println!("public    : {}", out_dir.join("vendor_keys.json").display());
-    println!(
-        "secret    : {}  (0600 — vault only, NEVER git)",
-        sk_path.display()
-    );
-    println!("fingerprint(sha256 pubkey): {}", sha256_hex(&pk_bytes));
+    println!("secrets   : {}/keyN/ed25519.sec, ml-dsa-65.sec (0600, vault only)", out_dir.display());
+    println!("ceremony  : distribute keyN/ into independent stores (e.g. 2 secrets + 1 offline)");
     Ok(())
 }
 
@@ -253,69 +346,119 @@ fn write_manifest(dir: &Path, version: &str, channel: &str, prev: Option<&str>) 
     Ok(())
 }
 
-fn load_signing_key(key_dir: &Path) -> Result<(ed25519_dalek::SigningKey, String, String)> {
-    let sec_b64 = std::fs::read_to_string(key_dir.join("ed25519.sec"))
-        .context("read ed25519.sec (private key is required only in amiterra-release)")?;
-    let sec = base64::engine::general_purpose::STANDARD
-        .decode(sec_b64.trim())
-        .context("decode ed25519.sec")?;
-    let sk_bytes: [u8; 32] = sec.as_slice().try_into().context("ed25519.sec must be 32 bytes")?;
-    let sk = ed25519_dalek::SigningKey::from_bytes(&sk_bytes);
-    let pk = sk.verifying_key();
-    let key_id = format!("{}:{}", ALG_ED25519, &sha256_hex(&pk.to_bytes())[..16]);
-    let keyset = VendorKeyset::from_json(&std::fs::read_to_string(
-        key_dir.join("vendor_keys.json"),
-    )?)
-    .map_err(anyhow::Error::msg)?;
-    Ok((sk, key_id, keyset.keyset_id))
+/// Load every signing key found under `key_dir` (single key or keyN/ layout).
+fn load_all_keys(key_dir: &Path) -> Result<Vec<amiterra::release::signing::SigningMaterial>> {
+    use amiterra::release::signing::{load_ed25519_sec, load_ml_dsa_sec, SigningMaterial};
+    let mut out = Vec::new();
+    // Direct files in key_dir (single-key ceremony dir)
+    let e = key_dir.join("ed25519.sec");
+    if e.exists() {
+        out.push(load_ed25519_sec(&e)?);
+    }
+    let m = key_dir.join("ml-dsa-65.sec");
+    if m.exists() {
+        out.push(load_ml_dsa_sec(&m)?);
+    }
+    // keyN/ subdirectories (threshold layout)
+    if let Ok(rd) = std::fs::read_dir(key_dir) {
+        let mut sub: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        sub.sort();
+        for d in sub {
+            let e = d.join("ed25519.sec");
+            if e.exists() {
+                out.push(load_ed25519_sec(&e)?);
+            }
+            let m = d.join("ml-dsa-65.sec");
+            if m.exists() {
+                out.push(load_ml_dsa_sec(&m)?);
+            }
+        }
+    }
+    if out.is_empty() {
+        bail!(
+            "no signing keys under {} (need ed25519.sec / ml-dsa-65.sec)",
+            key_dir.display()
+        );
+    }
+    Ok(out)
 }
 
-fn sign_one(file: &Path, key_dir: &Path) -> Result<()> {
-    let (sk, key_id, keyset_id) = load_signing_key(key_dir)?;
+/// Merge signatures from one or more key directories into a bundle over `bytes`.
+fn collect_signatures(
+    key_dirs: &[PathBuf],
+    keyset_id: &str,
+    bytes: &[u8],
+) -> Result<Vec<SignatureEntry>> {
+    use amiterra::release::signing::SigningMaterial;
+    let mut entries = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for dir in key_dirs {
+        for mat in load_all_keys(dir)? {
+            let id = mat.key_id();
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let _ = matches!(&mat, SigningMaterial::Ed25519(_));
+            entries.push(mat.sign_entry(bytes)?);
+        }
+    }
+    if entries.is_empty() {
+        bail!("no signatures produced for keyset {keyset_id}");
+    }
+    Ok(entries)
+}
+
+fn sign_one(file: &Path, key_dirs: &[PathBuf]) -> Result<()> {
+    let keyset_id = keyset_id_from_dir(&key_dirs[0])?;
     let bytes = std::fs::read(file)?;
-    sign_file(&sk, &keyset_id, &key_id, file, &bytes)?;
-    println!("signed {}", file.display());
+    let signatures = collect_signatures(key_dirs, &keyset_id, &bytes)?;
+    let bundle = SignatureBundle {
+        schema: SIG_SCHEMA.into(),
+        signed: signed_field(&bytes),
+        keyset_id,
+        signatures,
+    };
+    let mut sig_path = file.as_os_str().to_os_string();
+    sig_path.push(".sig");
+    std::fs::write(PathBuf::from(sig_path), serde_json::to_vec_pretty(&bundle)?)?;
+    println!(
+        "signed {} ({} signatures)",
+        file.display(),
+        bundle.signatures.len()
+    );
     Ok(())
 }
 
-fn sign_dir(dir: &Path, key_dir: &Path) -> Result<()> {
-    let (sk, key_id, keyset_id) = load_signing_key(key_dir)?;
+fn sign_dir(dir: &Path, key_dirs: &[PathBuf]) -> Result<()> {
     let manifest_path = dir.join("release-manifest.json");
     let mbytes = std::fs::read(&manifest_path)?;
     parse_manifest(&mbytes).map_err(anyhow::Error::msg)?;
-    sign_file(&sk, &keyset_id, &key_id, &manifest_path, &mbytes)?;
+    sign_one(&manifest_path, key_dirs)?;
     let sums = dir.join("SHA256SUMS");
     if sums.exists() {
-        let b = std::fs::read(&sums)?;
-        sign_file(&sk, &keyset_id, &key_id, &sums, &b)?;
+        sign_one(&sums, key_dirs)?;
     }
     println!("signed release in {}", dir.display());
     Ok(())
 }
 
-fn sign_file(
-    sk: &ed25519_dalek::SigningKey,
-    keyset_id: &str,
-    key_id: &str,
-    path: &Path,
-    bytes: &[u8],
-) -> Result<()> {
-    use ed25519_dalek::Signer;
-    let sig = sk.sign(bytes);
-    let bundle = SignatureBundle {
-        schema: SIG_SCHEMA.into(),
-        signed: signed_field(bytes),
-        keyset_id: keyset_id.to_string(),
-        signatures: vec![SignatureEntry {
-            alg: ALG_ED25519.into(),
-            key_id: key_id.to_string(),
-            sig: base64::engine::general_purpose::STANDARD.encode(sig.to_bytes()),
-        }],
-    };
-    let mut sig_path = path.as_os_str().to_os_string();
-    sig_path.push(".sig");
-    std::fs::write(PathBuf::from(sig_path), serde_json::to_vec_pretty(&bundle)?)?;
-    Ok(())
+/// Prefer vendor_keys.json keyset id; fall back to fixed id.
+fn keyset_id_from_dir(key_dir: &Path) -> Result<String> {
+    for cand in [
+        key_dir.join("vendor_keys.json"),
+        key_dir.join("../vendor_keys.json"),
+    ] {
+        if let Ok(s) = std::fs::read_to_string(&cand) {
+            if let Ok(ks) = VendorKeyset::from_json(&s) {
+                return Ok(ks.keyset_id);
+            }
+        }
+    }
+    Ok("amiterra-release-2026".to_string())
 }
 
 fn verify_cmd(dir: &Path, keyset_path: Option<&Path>) -> Result<()> {

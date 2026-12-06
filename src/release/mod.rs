@@ -13,6 +13,7 @@ pub mod cli;
 pub mod keyset;
 pub mod manifest;
 pub mod runtime_poller;
+pub mod signing;
 pub mod runtime_release;
 pub mod store;
 pub mod update;

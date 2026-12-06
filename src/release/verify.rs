@@ -78,8 +78,16 @@ pub fn verify_bundle(
     }
 
     let mut valid: std::collections::BTreeMap<String, u32> = Default::default();
+    let mut seen_keys: std::collections::BTreeSet<String> = Default::default();
 
     for entry in &bundle.signatures {
+        // Each key counts at most once toward the threshold (no double-sign inflation).
+        if !seen_keys.insert(entry.key_id.clone()) {
+            return Err(VerifyError::BadSignature {
+                key_id: entry.key_id.clone(),
+                detail: "duplicate keyId in signature bundle".into(),
+            });
+        }
         let Some(key) = keyset.active_key(&entry.key_id) else {
             return Err(VerifyError::BadSignature {
                 key_id: entry.key_id.clone(),
@@ -174,44 +182,46 @@ fn verify_one(
     }
 }
 
-/// ML-DSA-65 (FIPS 204) verification. Signature/public key sizes per the standard:
-/// pk = 1952 bytes, sig = 3309 bytes for ML-DSA-65.
+/// ML-DSA-65 (FIPS 204) verification.
+/// Standard sizes: pk = 1952 bytes, sig = 3309 bytes. Context is empty (release bundle).
 fn verify_ml_dsa_65(
     pubkey: &[u8],
     message: &[u8],
     signature: &[u8],
 ) -> Result<(), String> {
+    const ML_DSA_65_PK: usize = 1952;
+    const ML_DSA_65_SIG: usize = 3309;
+    if pubkey.len() != ML_DSA_65_PK {
+        return Err(format!(
+            "ml-dsa-65 pubkey must be {ML_DSA_65_PK} bytes, got {}",
+            pubkey.len()
+        ));
+    }
+    if signature.len() != ML_DSA_65_SIG {
+        return Err(format!(
+            "ml-dsa-65 signature must be {ML_DSA_65_SIG} bytes, got {}",
+            signature.len()
+        ));
+    }
     #[cfg(feature = "ml-dsa")]
     {
-        use ml_dsa::{MlDsa65, KeyGen, signature::Verifier};
-        type Sig = ml_dsa::Signature<MlDsa65>;
-        type Vk = ml_dsa::VerifyingKey<MlDsa65>;
-        if pubkey.len() != 1952 {
-            return Err(format!("ml-dsa-65 pubkey must be 1952 bytes, got {}", pubkey.len()));
+        use ml_dsa::{MlDsa65, Signature as MlSig, VerifyingKey as MlVk};
+        let mut pk = [0u8; ML_DSA_65_PK];
+        pk.copy_from_slice(pubkey);
+        let vk = MlVk::<MlDsa65>::decode(&pk.into());
+        let mut sg = [0u8; ML_DSA_65_SIG];
+        sg.copy_from_slice(signature);
+        let sig = MlSig::<MlDsa65>::try_from(&sg[..])
+            .map_err(|e| format!("ml-dsa signature decode: {e:?}"))?;
+        if vk.verify_with_context(message, b"", &sig) {
+            Ok(())
+        } else {
+            Err("ml-dsa-65 signature invalid".into())
         }
-        if signature.len() != 3309 {
-            return Err(format!(
-                "ml-dsa-65 signature must be 3309 bytes, got {}",
-                signature.len()
-            ));
-        }
-        let vk = Vk::try_from(pubkey).map_err(|e| format!("ml-dsa vk: {e:?}"))?;
-        let sig = Sig::try_from(signature).map_err(|e| format!("ml-dsa sig: {e:?}"))?;
-        vk.verify(message, &sig).map_err(|e| format!("ml-dsa verify: {e:?}"))
     }
     #[cfg(not(feature = "ml-dsa"))]
     {
-        // Structural check still applies so fixtures fail the same way as
-        // production would without the algorithm compiled in.
-        let _ = message;
-        if pubkey.len() != 1952 || signature.len() != 3309 {
-            return Err(format!(
-                "ml-dsa-65 size mismatch (pk={}, sig={}) and feature `ml-dsa` disabled",
-                pubkey.len(),
-                signature.len()
-            ));
-        }
-        Err("ml-dsa-65 verification requires the `ml-dsa` cargo feature (Design Doc 0036 S0)".into())
+        Err("ml-dsa-65 verification requires the `ml-dsa` cargo feature (Task 0011)".into())
     }
 }
 

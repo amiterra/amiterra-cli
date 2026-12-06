@@ -68,8 +68,8 @@ amispec-validate = { path = "../amispec-core/crates/amispec-validate" }
 amispec-compile = { path = "../amispec-core/crates/amispec-compile" }
 
 [features]
-default = []
-# Optional post-quantum verification (FIPS 204 ML-DSA-65)
+default = ["ml-dsa"]
+# Post-quantum signatures (FIPS 204 ML-DSA-65) — required for release verify.
 ml-dsa = ["dep:ml-dsa"]
 
 [dependencies.ml-dsa]

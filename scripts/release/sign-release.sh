@@ -46,6 +46,11 @@ fi
 
 REL="${ROOT}/scripts/release/release.sh"
 bash "${REL}" manifest --dir "${DIR}" --version "${VERSION}" --channel "${CHANNEL}" ${PREV:+--prev "${PREV}"}
-bash "${REL}" sign --dir "${DIR}" --key-dir "${KEY_DIR}"
-bash "${REL}" verify --dir "${DIR}" --keyset "${KEY_DIR}/vendor_keys.json"
+bash "${REL}" sign --dir "${DIR}" ${SIGN_ARGS}
+KS="${ROOT}/amiterra-cli/assets/release/vendor_keys.json"
+for d in ${KEY_DIRS}; do
+  [ -f "${d}/vendor_keys.json" ] && KS="${d}/vendor_keys.json"
+  [ -f "${d}/../vendor_keys.json" ] && KS="${d}/../vendor_keys.json"
+done
+bash "${REL}" verify --dir "${DIR}" --keyset "${KS}"
 echo "==> Signed and verified ${DIR}"
