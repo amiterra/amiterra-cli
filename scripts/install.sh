@@ -177,7 +177,7 @@ need = int(ks.get("threshold_ed25519", 2))
 if len(ok_keys) < need:
     print("Error: threshold ed25519 %d not met (valid=%d) - refusing to install" % (need, len(ok_keys)), file=sys.stderr)
     sys.exit(1)
-print("  - Verified %d Ed25519 signatures (threshold %d)" % (len(ok_keys), need))
+print("  ✔ Verified %d Ed25519 signatures (threshold %d)" % (len(ok_keys), need))
 
 PY
     }
