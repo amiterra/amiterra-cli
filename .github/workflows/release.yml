@@ -410,35 +410,33 @@ jobs:
           mkdir -p "$HOME" "$AMITERRA_INSTALL_DIR"
           AMI=./target/release/amiterra
 
-          # Transition note: releases signed before the threshold keyset cannot
-          # satisfy the new policy (2-of-3 + ML-DSA AND). Prefer GitHub previous
-          # when it verifies; otherwise build a local signed "prev" bundle with
-          # the current keyset so rollback is still exercised deterministically.
-          if [ -n "$PREV" ] && [ "$PREV" != "$NEW" ] \
-            && $AMI update --to "$PREV" --source github --yes; then
+          # Transition note: bundles signed before the threshold keyset cannot
+          # satisfy the new policy. If GitHub previous is not verifiable, build
+          # two local bundles with an ephemeral keyset so update/rollback still
+          # run deterministically (no release secrets required in this job).
+          set +e
+          $AMI update --to "$PREV" --source github --yes
+          PREV_OK=$?
+          set -e
+          if [ "$PREV_OK" -eq 0 ]; then
             echo "base: previous $PREV from GitHub"
           else
-            echo "base: local signed prev bundle (threshold keyset)"
+            echo "base: local ephemeral prev bundle"
             cargo build --release --locked --bin amiterra-release
-            PREV_DIR="${RUNNER_TEMP}/prev-bundle"
-            rm -rf "$PREV_DIR" && mkdir -p "$PREV_DIR"
-            cp "../out/release/${NEW}/amiterra-cli-linux-x86_64" "$PREV_DIR/" \
-              || cp ../out/release/${NEW}/amiterra-cli-* "$PREV_DIR/" 2>/dev/null || true
-            # minimal bundle: one artifact + manifest signed with ceremony key material
-            ./target/release/amiterra-release manifest --dir "$PREV_DIR" --version "v0.0.0-prev" || true
-            if [ -n "${RELEASE_ED25519_SEC:-}" ]; then
-              KD="${RUNNER_TEMP}/prev-keys"; mkdir -p "$KD"
-              printf '%s' "${RELEASE_ED25519_SEC}" > "$KD/ed25519.sec"
-              [ -n "${RELEASE_ML_DSA_SEC:-}" ] && printf '%s' "${RELEASE_ML_DSA_SEC}" > "$KD/ml-dsa-65.sec"
-              cp ../amiterra-cli/assets/release/vendor_keys.json "$KD/" 2>/dev/null \
-                || cp assets/release/vendor_keys.json "$KD/"
-              ./target/release/amiterra-release sign --dir "$PREV_DIR" --key-dir "$KD"
-              $AMI update --from "$PREV_DIR" --yes --keyset "$KD/vendor_keys.json" \
-                || $AMI update --from "../out/release/${NEW}" --yes
-            else
-              $AMI update --from "../out/release/${NEW}" --yes
-            fi
+            RELBIN=./target/release/amiterra-release
+            EK="${RUNNER_TEMP}/eph-keys"
+            rm -rf "$EK" "$RUNNER_TEMP/prev-bundle" "$RUNNER_TEMP/cur-bundle"
+            $RELBIN keygen --out "$EK" --keyset-id e2e-gate --n 1 --threshold 1
+            for d in prev-bundle cur-bundle; do
+              mkdir -p "${RUNNER_TEMP}/${d}"
+              cp "../out/release/${NEW}/"amiterra-cli-* "${RUNNER_TEMP}/${d}/" 2>/dev/null || true
+            done
+            $RELBIN manifest --dir "${RUNNER_TEMP}/prev-bundle" --version v0.0.0-e2e-prev
+            $RELBIN sign --dir "${RUNNER_TEMP}/prev-bundle" --key-dir "$EK"
+            $AMI update --from "${RUNNER_TEMP}/prev-bundle" --yes --keyset "$EK/vendor_keys.json"
           fi
+          "$AMITERRA_INSTALL_DIR/amiterra" --version
+
           "$AMITERRA_INSTALL_DIR/amiterra" --version
 
           echo "Updating to $NEW (signed bundle — exact release bytes)"
