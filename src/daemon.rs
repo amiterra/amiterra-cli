@@ -640,17 +640,9 @@ roles:
         rules.roles.keys().collect::<Vec<_>>()
     );
 
-    // Wait for Kubelet mTLS certificates (Readiness Probe)
-    wait_for_kubelet_readiness(&rules, 60).await;
-
-    let mut baseline = capture_initial_baseline(&rules, baseline_path)?;
-
-    let (tx, mut rx) = mpsc::channel(1);
-
-    let resolved_pods_dir = resolve_pods_dir(&rules.kubelet.pods_dir);
-    start_pod_watcher(resolved_pods_dir, tx.clone());
-
-    // Declarative release reconciler (RuntimeRelease, V6). Never blocks tuning.
+    // Declarative release reconciler (RuntimeRelease, V6). Starts immediately
+    // and must not depend on kubelet readiness — updates are independent of
+    // the tuning loop.
     match crate::release::keyset::VendorKeyset::embedded() {
         Ok(keyset) => {
             let paths = crate::release::runtime_poller::paths_for_daemon();
@@ -662,6 +654,16 @@ roles:
         }
         Err(e) => error!("RuntimeRelease poller disabled: {e}"),
     }
+
+    // Wait for Kubelet mTLS certificates (Readiness Probe)
+    wait_for_kubelet_readiness(&rules, 60).await;
+
+    let mut baseline = capture_initial_baseline(&rules, baseline_path)?;
+
+    let (tx, mut rx) = mpsc::channel(1);
+
+    let resolved_pods_dir = resolve_pods_dir(&rules.kubelet.pods_dir);
+    start_pod_watcher(resolved_pods_dir, tx.clone());
 
     // Trigger initial reconciliation on startup
     let _ = tx.send(()).await;
