@@ -268,23 +268,48 @@ jobs:
           fi
           ls -la
 
-      - name: Sign and verify (fail-closed)
+      - name: Sign and verify (fail-closed, threshold)
         working-directory: amiterra-cli
         env:
+          # Legacy single-key (fallback). Prefer threshold secrets below.
           RELEASE_ED25519_SEC: ${{ secrets.RELEASE_ED25519_SEC }}
+          RELEASE_ML_DSA_SEC: ${{ secrets.RELEASE_ML_DSA_SEC }}
           RELEASE_VENDOR_KEYS_JSON: ${{ secrets.RELEASE_VENDOR_KEYS_JSON }}
+          # Threshold 2-of-3 (Task 0011): each KEY*_SEC is base64 seed;
+          # set KEYSET_JSON to the ceremony vendor_keys.json.
+          KEY1_ED25519_SEC: ${{ secrets.RELEASE_KEY1_ED25519_SEC }}
+          KEY1_ML_DSA_SEC: ${{ secrets.RELEASE_KEY1_ML_DSA_SEC }}
+          KEY2_ED25519_SEC: ${{ secrets.RELEASE_KEY2_ED25519_SEC }}
+          KEY2_ML_DSA_SEC: ${{ secrets.RELEASE_KEY2_ML_DSA_SEC }}
+          KEY3_ED25519_SEC: ${{ secrets.RELEASE_KEY3_ED25519_SEC }}
+          KEY3_ML_DSA_SEC: ${{ secrets.RELEASE_KEY3_ML_DSA_SEC }}
+          KEYSET_JSON: ${{ secrets.RELEASE_KEYSET_JSON }}
         run: |
+          set -euo pipefail
           VER="${{ steps.ver.outputs.version }}"
-          KEY_DIR="${RUNNER_TEMP}/release-keys"
-          mkdir -p "${KEY_DIR}"
-          printf '%s' "${RELEASE_ED25519_SEC}" > "${KEY_DIR}/ed25519.sec"
-          chmod 600 "${KEY_DIR}/ed25519.sec"
-          printf '%s' "${RELEASE_VENDOR_KEYS_JSON}" > "${KEY_DIR}/vendor_keys.json"
-          bash scripts/release/sign-release.sh \
+          KEY_ROOT="${RUNNER_TEMP}/release-keys"
+          mkdir -p "${KEY_ROOT}"
+          KEY_DIRS=""
+          write_key() { # name ed_sec mldsa_sec
+            d="${KEY_ROOT}/$1"
+            mkdir -p "${d}"
+            [ -n "${2:-}" ] && printf '%s' "$2" > "${d}/ed25519.sec" && chmod 600 "${d}/ed25519.sec"
+            [ -n "${3:-}" ] && printf '%s' "$3" > "${d}/ml-dsa-65.sec" && chmod 600 "${d}/ml-dsa-65.sec"
+            KEY_DIRS="${KEY_DIRS} ${d}"
+          }
+          if [ -n "${KEY1_ED25519_SEC:-}" ]; then
+            write_key key1 "${KEY1_ED25519_SEC}" "${KEY1_ML_DSA_SEC:-}"
+            write_key key2 "${KEY2_ED25519_SEC}" "${KEY2_ML_DSA_SEC:-}"
+            write_key key3 "${KEY3_ED25519_SEC}" "${KEY3_ML_DSA_SEC:-}"
+            printf '%s' "${KEYSET_JSON}" > "${KEY_ROOT}/vendor_keys.json"
+          else
+            write_key key1 "${RELEASE_ED25519_SEC}" "${RELEASE_ML_DSA_SEC:-}"
+            printf '%s' "${RELEASE_VENDOR_KEYS_JSON}" > "${KEY_ROOT}/vendor_keys.json"
+          fi
+          KEY_DIRS="${KEY_DIRS}" bash scripts/release/sign-release.sh \
             --dir "../out/release/${VER}" \
-            --version "${VER}" \
-            --key-dir "${KEY_DIR}"
-          rm -rf "${KEY_DIR}"
+            --version "${VER}"
+          rm -rf "${KEY_ROOT}"
 
       - name: Upload signed release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
