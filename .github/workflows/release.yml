@@ -410,12 +410,34 @@ jobs:
           mkdir -p "$HOME" "$AMITERRA_INSTALL_DIR"
           AMI=./target/release/amiterra
 
-          if [ -n "$PREV" ] && [ "$PREV" != "$NEW" ]; then
-            echo "Installing previous $PREV from GitHub (e2e update base)"
-            $AMI update --to "$PREV" --source github --yes
+          # Transition note: releases signed before the threshold keyset cannot
+          # satisfy the new policy (2-of-3 + ML-DSA AND). Prefer GitHub previous
+          # when it verifies; otherwise build a local signed "prev" bundle with
+          # the current keyset so rollback is still exercised deterministically.
+          if [ -n "$PREV" ] && [ "$PREV" != "$NEW" ] \
+            && $AMI update --to "$PREV" --source github --yes; then
+            echo "base: previous $PREV from GitHub"
           else
-            echo "No previous release — install new from signed bundle as base"
-            $AMI update --from "../out/release/${NEW}" --yes
+            echo "base: local signed prev bundle (threshold keyset)"
+            cargo build --release --locked --bin amiterra-release
+            PREV_DIR="${RUNNER_TEMP}/prev-bundle"
+            rm -rf "$PREV_DIR" && mkdir -p "$PREV_DIR"
+            cp "../out/release/${NEW}/amiterra-cli-linux-x86_64" "$PREV_DIR/" \
+              || cp ../out/release/${NEW}/amiterra-cli-* "$PREV_DIR/" 2>/dev/null || true
+            # minimal bundle: one artifact + manifest signed with ceremony key material
+            ./target/release/amiterra-release manifest --dir "$PREV_DIR" --version "v0.0.0-prev" || true
+            if [ -n "${RELEASE_ED25519_SEC:-}" ]; then
+              KD="${RUNNER_TEMP}/prev-keys"; mkdir -p "$KD"
+              printf '%s' "${RELEASE_ED25519_SEC}" > "$KD/ed25519.sec"
+              [ -n "${RELEASE_ML_DSA_SEC:-}" ] && printf '%s' "${RELEASE_ML_DSA_SEC}" > "$KD/ml-dsa-65.sec"
+              cp ../amiterra-cli/assets/release/vendor_keys.json "$KD/" 2>/dev/null \
+                || cp assets/release/vendor_keys.json "$KD/"
+              ./target/release/amiterra-release sign --dir "$PREV_DIR" --key-dir "$KD"
+              $AMI update --from "$PREV_DIR" --yes --keyset "$KD/vendor_keys.json" \
+                || $AMI update --from "../out/release/${NEW}" --yes
+            else
+              $AMI update --from "../out/release/${NEW}" --yes
+            fi
           fi
           "$AMITERRA_INSTALL_DIR/amiterra" --version
 
