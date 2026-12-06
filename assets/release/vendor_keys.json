@@ -53,6 +53,14 @@
       "status": "active",
       "notBefore": null,
       "notAfter": null
+    },
+    {
+      "keyId": "ed25519:c741b70acf1c2dd9",
+      "alg": "ed25519",
+      "pubkey": "QpIBBYjPQCdtcP63aJtMwJJdV7CMJVFiN8in6e2d9Fo=",
+      "status": "rotating",
+      "notBefore": null,
+      "notAfter": null
     }
   ]
 }
