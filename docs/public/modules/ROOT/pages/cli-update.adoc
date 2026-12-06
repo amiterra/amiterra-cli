@@ -1,9 +1,29 @@
 = Update, Rollback, and Version Status
-:description: Safe self-update and rollback for the Amiterra CLI
+:description: Safe self-update and rollback for the Amiterra CLI — signed artifacts, known-good recovery, declarative updates.
 
-`ami` can update itself with **signed** release artifacts and roll back to the
-last known-good binary. Verification is fail-closed: nothing is installed
-unless the vendor signature and digests match.
+`ami` can update itself from **signed** release artifacts and roll back to the
+last known-good binary. Nothing is replaced unless vendor signatures and
+digests verify. If anything fails mid-update, the previous version is restored
+automatically.
+
+== Why this matters
+
+[cols="1,3", options="header"]
+|===
+| For everyone | For engineers
+
+| Upgrades are official and tamper-evident — the same company signatures as the installer.
+| Release-manifest + multi-signature threshold policy (Ed25519 and ML-DSA-65); fail-closed verify.
+
+| A bad update cannot leave you stuck: one command rolls back to the version that last worked.
+| `known-good` store + health-check after swap; auto-rollback on failed health.
+
+| You choose when to upgrade; automation is opt-in.
+| `RuntimeRelease` with `autoUpgrade: false` by default; digest pinning available.
+
+| You can see what is installed and what is trusted.
+| `ami versions` shows versions, digests, and embedded trust status.
+|===
 
 == Commands
 
@@ -21,7 +41,7 @@ unless the vendor signature and digests match.
 | Install a specific version (including pre-releases)
 
 | `ami update --to v0.2.0-rc.1 --source github`
-| Install a pre-release from GitHub Releases (e2e / candidates)
+| Install a pre-release from GitHub Releases (candidates)
 
 | `ami update --rollback`
 | Return to the last known-good version
@@ -40,20 +60,25 @@ unless the vendor signature and digests match.
 
 == How verification works
 
-. The release manifest signature is checked against the **embedded public keyset**.
+. Channel pointer and release manifest signatures are checked against the
+  **embedded public keyset** (multiple independent Ed25519 signatures required;
+  ML-DSA-65 is required when the release policy declares it).
 . Artifact SHA-256 digests must match the signed manifest.
 . The binary is swapped with an atomic rename (no in-place overwrite).
 . Health-check runs (`--version` matches the release). On failure the previous
-   binary is restored automatically.
+  binary is restored automatically (`known-good`).
 
-Private signing keys never ship in the binary or in this repository.
+Private signing keys never ship in the binary or in the source tree.
 
 == Versioning
 
-Stable releases use `vMAJOR.MINOR.PATCH`. Pre-releases use
-`vX.Y.Z-alpha.N`, `-beta.N`, or `-rc.N` and are published as GitHub
-pre-releases. Only stable versions are eligible for the `stable` channel used
-by the installer.
+* *Stable* — `vMAJOR.MINOR.PATCH` (for example `v0.1.4`). Eligible for the
+  `stable` channel used by the installer.
+* *Pre-release* — `vX.Y.Z-alpha.N`, `-beta.N`, or `-rc.N`. Published as
+  pre-releases; useful for testing before a stable cut.
+
+Only stable versions are offered by default. Pre-releases are installed only
+when you ask for them explicitly (`--to … --source github`).
 
 == Declarative updates (RuntimeRelease)
 
@@ -84,8 +109,16 @@ spec:
 User-level installs use `~/.amiterra/runtime-release.yaml`. Only the host
 administrator should edit these files.
 
+== Keeping current
+
+Updates include security fixes and compatibility work. If a release is not
+applied for a long time, use `ami update` (or re-run the official installer)
+before adopting newer platform features. If verification fails after a long
+gap, re-run the official installer from `https://get.amiterra.io` to refresh
+trust material, then `ami update` again.
+
 == See also
 
+* xref:install.adoc[Install] — security model of the first install
 * xref:safety.adoc[Safety & Reversibility]
 * xref:commands.adoc[Command Reference]
-* link:https://github.com/amiterra/amiterra-cli/blob/main/RELEASING.md[RELEASING] (maintainers)
