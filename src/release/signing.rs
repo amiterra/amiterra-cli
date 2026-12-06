@@ -3,7 +3,7 @@
 //! Private keys never live in this crate's assets; callers load them from a
 //! key directory (ceremony output) or secure store.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use base64::Engine as _;
 
 use crate::release::manifest::SignatureEntry;

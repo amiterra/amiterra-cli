@@ -105,24 +105,7 @@ jobs:
             printf '%s' "${RELEASE_VENDOR_KEYS_JSON}" > "${KEY_DIR}/vendor_keys.json"
           fi
 
-          # Digest of the published signed manifest
-          gh release download "$V" -R "${{ github.repository_owner }}/amiterra-cli" \
-            --dir "${RUNNER_TEMP}/manifest" --pattern 'release-manifest.json'
-          DIGEST="$(sha256sum "${RUNNER_TEMP}/manifest/release-manifest.json" | awk '{print $1}')"
-
-          cat > out/channels/stable.json <<EOF
-          {
-            "schema": "amiterra.release.channel/v1",
-            "channel": "stable",
-            "version": "${V}",
-            "releasedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "manifestPath": "dist/${V}/release-manifest.json",
-            "manifestDigestSha256": "${DIGEST}"
-          }
-          EOF
-          python3 -c 'import pathlib;p=pathlib.Path("out/channels/stable.json");p.write_text("\n".join(l.lstrip() for l in p.read_text().splitlines())+"\n")'
-
-          # Threshold sign via promote helper (KEY1..3 or legacy single key)
+          # promote-channel.sh writes AND signs channels/stable.json
           bash scripts/release/promote-channel.sh --version "${V}" --out out/channels --key-dir "${KEY_DIR}"
 
           python3 - <<'PY'

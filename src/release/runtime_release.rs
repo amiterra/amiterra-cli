@@ -81,15 +81,32 @@ impl RuntimeRelease {
     }
 }
 
-/// Very small v-prefixed semver-ish compare (major.minor.patch).
+/// Compare v-prefixed versions with semver pre-release ordering:
+/// `v0.1.3` (release) > `v0.1.3-rc.2` (pre-release) > `v0.1.2`.
 fn is_older(a: &str, b: &str) -> bool {
-    let parse = |s: &str| -> Vec<u64> {
-        s.trim_start_matches('v')
-            .split(['.', '-'])
+    let split = |s: &str| -> (Vec<u64>, String) {
+        let s = s.trim_start_matches('v');
+        let (nums, pre) = match s.split_once('-') {
+            Some((n, p)) => (n, p.to_string()),
+            None => (s, String::new()),
+        };
+        let core = nums
+            .split('.')
             .filter_map(|p| p.parse::<u64>().ok())
-            .collect()
+            .collect::<Vec<u64>>();
+        (core, pre)
     };
-    parse(a) < parse(b)
+    let (ac, ap) = split(a);
+    let (bc, bp) = split(b);
+    if ac != bc {
+        return ac < bc;
+    }
+    // Same core: empty pre-release (stable) is GREATER than any pre-release.
+    match (ap.is_empty(), bp.is_empty()) {
+        (true, false) => false,
+        (false, true) => true,
+        _ => ap < bp,
+    }
 }
 
 /// Default config path for this process install mode.
@@ -126,6 +143,14 @@ spec:
         assert!(!r.spec.auto_upgrade);
         assert!(r.spec.allows("v0.1.0", "v0.2.0", "abc").is_ok());
         assert!(r.spec.allows("v0.1.0", "v0.2.0", "zzz").is_err());
+    }
+
+    #[test]
+    fn release_newer_than_rc() {
+        assert!(!is_older("v0.1.3", "v0.1.3-rc.2"));
+        assert!(is_older("v0.1.3-rc.2", "v0.1.3"));
+        assert!(is_older("v0.1.2", "v0.1.3"));
+        assert!(!is_older("v0.1.3", "v0.1.2"));
     }
 
     #[test]

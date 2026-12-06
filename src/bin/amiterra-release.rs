@@ -8,12 +8,12 @@
 //! Never log or write private keys outside the explicit `--out` / `--key-dir`
 //! path. Private key material is 0600 and must be moved to a vault — not git.
 
-use amiterra::release::keyset::{VendorKey, VendorKeyset, KEYSET_SCHEMA};
+use amiterra::release::keyset::{VendorKeyset, KEYSET_SCHEMA};
 use amiterra::release::manifest::{
     parse_manifest, CryptoProfile, ReleaseFile, ReleaseManifest, ReleaseTarget, SignatureBundle,
     SignatureEntry, MANIFEST_SCHEMA, SIG_SCHEMA,
 };
-use amiterra::release::verify::{sha256_hex, verify_release_dir, ALG_ED25519};
+use amiterra::release::verify::{sha256_hex, verify_release_dir};
 use amiterra::release::update::signed_field;
 use anyhow::{bail, Context, Result};
 use base64::Engine as _;
@@ -348,7 +348,7 @@ fn write_manifest(dir: &Path, version: &str, channel: &str, prev: Option<&str>) 
 
 /// Load every signing key found under `key_dir` (single key or keyN/ layout).
 fn load_all_keys(key_dir: &Path) -> Result<Vec<amiterra::release::signing::SigningMaterial>> {
-    use amiterra::release::signing::{load_ed25519_sec, load_ml_dsa_sec, SigningMaterial};
+    use amiterra::release::signing::{load_ed25519_sec, load_ml_dsa_sec};
     let mut out = Vec::new();
     // Direct files in key_dir (single-key ceremony dir)
     let e = key_dir.join("ed25519.sec");

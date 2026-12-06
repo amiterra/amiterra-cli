@@ -43,7 +43,7 @@ pub fn reconcile_once(
     let Some(spec) = RuntimeRelease::load(cfg_path).map_err(anyhow::Error::msg)? else {
         return Ok(PollOutcome::NoConfig);
     };
-    let current = current_version(paths);
+    let current = crate::release::cli::live_binary_version().or_else(|| current_version(paths));
     let Some(target) = spec.spec.target_version.clone() else {
         return Ok(PollOutcome::NoTarget);
     };

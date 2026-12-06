@@ -67,6 +67,10 @@ for d in ${KEY_DIRS}; do SIGN_ARGS+=(--key-dir "$d"); done
 
 MANIFEST="${ROOT}/out/release/${VERSION}/release-manifest.json"
 [ -f "${MANIFEST}" ] || MANIFEST="${ROOT}/out/deliver/${VERSION}/release-manifest.json"
+if [ ! -f "${MANIFEST}" ] && command -v curl >/dev/null 2>&1; then
+  MANIFEST="${OUT_DIR}/../manifest-${VERSION}.json"
+  curl -fsSL --max-time 60     "https://github.com/${GITHUB_REPO:-amiterra/amiterra-cli}/releases/download/${VERSION}/release-manifest.json"     -o "${MANIFEST}" || MANIFEST=""
+fi
 [ -f "${MANIFEST}" ] || MANIFEST=""
 MANIFEST_DIGEST=""
 if [ -f "${MANIFEST}" ]; then
