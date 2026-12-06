@@ -102,38 +102,84 @@ main() {
         CURL_OPTS="${CURL_OPTS} --cacert ${AMITERRA_DEV_CA}"
     fi
 
-    # Vendor release public key (Ed25519, pinned — Design Doc 0036).
-    # Fingerprint must match keys/release/public + landing.
-    VENDOR_PUB_PEM="${TMP_DIR}/vendor-pub.pem"
-    cat > "${VENDOR_PUB_PEM}" <<'PKEY'
------BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAQpIBBYjPQCdtcP63aJtMwJJdV7CMJVFiN8in6e2d9Fo=
------END PUBLIC KEY-----
-PKEY
+    VENDOR_KEYSET_JSON="${TMP_DIR}/vendor_keys.json"
+    cat > "${VENDOR_KEYSET_JSON}" <<'KEYSET'
+{
+  "threshold_ed25519": 2,
+  "keys": [
+    {
+      "key_id": "ed25519:ea7114185d7fc902",
+      "status": "active",
+      "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAwUZKhiGhAO1kZ5+HG1DBDtHswC5fMSfGX0dhGJNqMlQ=\n-----END PUBLIC KEY-----\n"
+    },
+    {
+      "key_id": "ed25519:b8c151b26ace5ab6",
+      "status": "active",
+      "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA/eHaumyIY5Bp4Y0g56vV8IBiqbVCQRZ1iJwXgx/u0R4=\n-----END PUBLIC KEY-----\n"
+    },
+    {
+      "key_id": "ed25519:b9cf12e786f86ffe",
+      "status": "active",
+      "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAliqs8wkR0G01wCLUX7plqaun+KGH56TUmM2ScBc97Do=\n-----END PUBLIC KEY-----\n"
+    },
+    {
+      "key_id": "ed25519:c741b70acf1c2dd9",
+      "status": "rotating",
+      "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAQpIBBYjPQCdtcP63aJtMwJJdV7CMJVFiN8in6e2d9Fo=\n-----END PUBLIC KEY-----\n"
+    }
+  ]
+}
+KEYSET
 
     verify_sig() {
-        # verify_sig <signed-file> <sig-bundle-json>
         _sf="$1"; _sig="$2"
         [ -f "${_sig}" ] || { echo "Error: missing signature ${_sig}" >&2; exit 1; }
-        command -v openssl >/dev/null 2>&1 || { echo "Error: openssl required for release signature verification" >&2; exit 1; }
-        # Extract base64 signature (first "sig":"..." occurrence) and expected digest
-        _sig_b64="$(sed -n 's/.*"sig"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${_sig}" | head -1)"
-        _digest_field="$(sed -n 's/.*"signed"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${_sig}" | head -1)"
-        [ -n "${_sig_b64}" ] || { echo "Error: no signature entry" >&2; exit 1; }
-        printf '%s' "${_sig_b64}" | openssl base64 -d -A -out "${TMP_DIR}/sig.bin" 2>/dev/null \
-            || printf '%s\n' "${_sig_b64}" | openssl base64 -d -out "${TMP_DIR}/sig.bin"
-        if command -v sha256sum >/dev/null 2>&1; then
-            _actual="sha256:$(sha256sum "${_sf}" | awk '{print $1}')"
-        else
-            _actual="sha256:$(shasum -a 256 "${_sf}" | awk '{print $1}')"
-        fi
-        [ "${_digest_field}" = "${_actual}" ] || {
-            echo "Error: signed digest mismatch (bundle ${_digest_field} != file ${_actual})" >&2; exit 1
+        command -v python3 >/dev/null 2>&1 || {
+            echo "Error: python3 required for threshold signature verification" >&2; exit 1
         }
-        openssl pkeyutl -verify -pubin -inkey "${VENDOR_PUB_PEM}" -rawin \
-            -in "${_sf}" -sigfile "${TMP_DIR}/sig.bin" >/dev/null 2>&1 || {
-            echo "Error: release signature verification FAILED (Ed25519) — refusing to install" >&2; exit 1
-        }
+        python3 - "${_sf}" "${_sig}" "${VENDOR_KEYSET_JSON}" "${TMP_DIR}" <<'PY'
+
+import base64, hashlib, json, subprocess, sys
+from pathlib import Path
+
+signed_file, sig_file, keyset_file, tmp = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+data = Path(signed_file).read_bytes()
+bundle = json.loads(Path(sig_file).read_text())
+ks = json.loads(Path(keyset_file).read_text())
+want = "sha256:" + hashlib.sha256(data).hexdigest()
+if bundle.get("signed") != want:
+    print("Error: signed digest mismatch", bundle.get("signed"), want, file=sys.stderr)
+    sys.exit(1)
+ok_keys = set()
+for entry in bundle.get("signatures", []):
+    if entry.get("alg") != "ed25519":
+        continue
+    kid = entry.get("keyId") or entry.get("key_id")
+    k = next((x for x in ks["keys"] if x["key_id"] == kid and x["status"] != "revoked"), None)
+    if not k:
+        continue
+    try:
+        sig = base64.b64decode(entry["sig"])
+    except Exception:
+        continue
+    sig_path = Path(tmp) / "sig.bin"
+    pem_path = Path(tmp) / "key.pem"
+    sig_path.write_bytes(sig)
+    pem_path.write_text(k["pem"])
+    r = subprocess.run(
+        ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(pem_path),
+         "-rawin", "-in", signed_file, "-sigfile", str(sig_path)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if r.returncode == 0:
+        ok_keys.add(kid)
+need = int(ks.get("threshold_ed25519", 2))
+if len(ok_keys) < need:
+    print("Error: threshold ed25519 %d not met (valid=%d) - refusing to install" % (need, len(ok_keys)), file=sys.stderr)
+    sys.exit(1)
+print("  - Verified %d Ed25519 signatures (threshold %d)" % (len(ok_keys), need))
+
+PY
     }
 
     if [ "${VERSION}" = "latest" ]; then

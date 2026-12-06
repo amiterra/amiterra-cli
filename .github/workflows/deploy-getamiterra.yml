@@ -85,16 +85,25 @@ jobs:
         working-directory: amiterra-cli
         env:
           RELEASE_ED25519_SEC: ${{ secrets.RELEASE_ED25519_SEC }}
+          RELEASE_ML_DSA_SEC: ${{ secrets.RELEASE_ML_DSA_SEC }}
           RELEASE_VENDOR_KEYS_JSON: ${{ secrets.RELEASE_VENDOR_KEYS_JSON }}
+          KEY1_ED25519_SEC: ${{ secrets.RELEASE_KEY1_ED25519_SEC }}
+          KEY1_ML_DSA_SEC: ${{ secrets.RELEASE_KEY1_ML_DSA_SEC }}
+          KEY2_ED25519_SEC: ${{ secrets.RELEASE_KEY2_ED25519_SEC }}
+          KEY2_ML_DSA_SEC: ${{ secrets.RELEASE_KEY2_ML_DSA_SEC }}
+          KEY3_ED25519_SEC: ${{ secrets.RELEASE_KEY3_ED25519_SEC }}
+          KEY3_ML_DSA_SEC: ${{ secrets.RELEASE_KEY3_ML_DSA_SEC }}
+          KEYSET_JSON: ${{ secrets.RELEASE_KEYSET_JSON }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           V="${{ steps.ver.outputs.version }}"
           KEY_DIR="${RUNNER_TEMP}/release-keys"
           mkdir -p "${KEY_DIR}" out/channels
-          printf '%s' "${RELEASE_ED25519_SEC}" > "${KEY_DIR}/ed25519.sec"
-          chmod 600 "${KEY_DIR}/ed25519.sec"
-          printf '%s' "${RELEASE_VENDOR_KEYS_JSON}" > "${KEY_DIR}/vendor_keys.json"
+          # promote-channel.sh expands KEY1..3 / RELEASE_* into KEY_DIRS
+          if [ -n "${RELEASE_VENDOR_KEYS_JSON:-}" ]; then
+            printf '%s' "${RELEASE_VENDOR_KEYS_JSON}" > "${KEY_DIR}/vendor_keys.json"
+          fi
 
           # Digest of the published signed manifest
           gh release download "$V" -R "${{ github.repository_owner }}/amiterra-cli" \
@@ -113,7 +122,8 @@ jobs:
           EOF
           python3 -c 'import pathlib;p=pathlib.Path("out/channels/stable.json");p.write_text("\n".join(l.lstrip() for l in p.read_text().splitlines())+"\n")'
 
-          ./target/release/amiterra-release sign-file --dir "out/channels/stable.json" --key-dir "${KEY_DIR}"
+          # Threshold sign via promote helper (KEY1..3 or legacy single key)
+          bash scripts/release/promote-channel.sh --version "${V}" --out out/channels --key-dir "${KEY_DIR}"
 
           python3 - <<'PY'
           import hashlib, json
