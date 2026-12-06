@@ -69,7 +69,8 @@ jobs:
           if not sig.get("signatures"):
               print("FAIL: channel has no signatures")
               sys.exit(1)
-          print("channel bundle structurally OK:", sig["keysetId"], len(sig["signatures"]), "sigs")
+          ks_id = sig.get("keysetId") or sig.get("keyset_id") or "?"
+          print("channel bundle structurally OK:", ks_id, len(sig["signatures"]), "sigs")
           PY
 
           # Full artifact verify for the advertised release (same as client).
