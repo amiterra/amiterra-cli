@@ -43,7 +43,7 @@ AMITERRA_DEV_DIR  ?= /var/www/get.amiterra.io
 .PHONY: all help dev-env check test build build-linux clean shell \
 	dist dist-darwin dist-linux-amd64 dist-linux-arm64 \
 	publish publish-dist publish-linux \
-	key-ceremony release-manifest release-sign release-verify \
+	key-ceremony key-ceremony-2of3 release-manifest release-sign release-verify \
 	test-cluster cluster-up cluster-down cluster-status cluster-ssh
 
 all: build
@@ -60,6 +60,7 @@ help:
 	@echo "  make dist-linux-arm64  - Build Linux arm64 release binary via Docker"
 	@echo "  make publish           - Deploy distribution bundle to https://get.amiterra.io"
 	@echo "  make key-ceremony      - Generate release signing keypair (isolated host; OUT=dir required)"
+	@echo "  make key-ceremony-2of3 - Software threshold 2-of-3 ceremony (3 key dirs, dual-alg)"
 	@echo "  make release-manifest  - Build release-manifest.json in staged out/release/<ver>"
 	@echo "  make release-sign      - Sign staged release (KEY_DIR= or RELEASE_ED25519_SEC)"
 	@echo "  make release-verify    - Verify staged release against vendor keyset"
@@ -186,6 +187,48 @@ key-ceremony:
 	@echo "5. Smoke: make release-manifest VERSION=v0.0.0-rc.1 && make release-sign && make release-verify"
 	@echo "6. Shred nothing yet — keep $(OUT)/ed25519.sec until backup is verified."
 	@printf '\033[31mNever commit ed25519.sec. Never paste it into CI logs.\033[0m\n'
+
+# -----------------------------------------------------------------------------
+# Software threshold 2-of-3 ceremony (Task 0011). No HSM required.
+# Usage:
+#   make key-ceremony-2of3 OUT=/secure/keys/amiterra-release-2026
+#
+# Produces OUT/key1..key3/ (ed25519.sec + ml-dsa-65.sec each, 0600) and
+# OUT/vendor_keys.json with threshold 2 per algorithm (ed25519 AND ml-dsa-65).
+# Distribute keyN/ into THREE independent stores; put secrets in GitHub
+# Environment `release` as documented below.
+# -----------------------------------------------------------------------------
+key-ceremony-2of3:
+	@if [ -z "$(OUT)" ]; then \
+		printf '\033[31mError: OUT= is required. Example:\033[0m\n'; \
+		printf '  make key-ceremony-2of3 OUT=/secure/keys/$(KEYSET_ID)\n'; \
+		exit 1; \
+	fi
+	@case "$(abspath $(OUT))" in \
+		$(abspath $(CURDIR))/*|$(abspath $(CURDIR)/..)/*) \
+			printf '\033[31mError: OUT must be OUTSIDE any git worktree (got $(OUT)).\033[0m\n'; \
+			exit 1 ;; \
+	esac
+	@echo "==> Building amiterra-release (signing tool — not shipped to customers)"
+	@cargo build --release --bin amiterra-release
+	@umask 077; $(RELEASE_BIN) keygen --out "$(OUT)" --keyset-id "$(KEYSET_ID)" --n 3 --threshold 2
+	@echo ""
+	@printf '\033[33m=== Threshold 2-of-3 ceremony follow-up ===\033[0m\n'
+	@echo "1. PUBLIC keyset (commit only this):"
+	@echo "     cp $(OUT)/vendor_keys.json assets/release/vendor_keys.json"
+	@echo "2. PRIVATE material — THREE independent stores (never git):"
+	@echo "     $(OUT)/key1/  -> vault A (or GitHub secret pair KEY1_*)"
+	@echo "     $(OUT)/key2/  -> vault B / second holder"
+	@echo "     $(OUT)/key3/  -> offline vault / paper backup"
+	@echo "3. GitHub Environment 'release' secrets (for CI sign):"
+	@echo "     RELEASE_KEY1_ED25519_SEC  = contents of $(OUT)/key1/ed25519.sec"
+	@echo "     RELEASE_KEY1_ML_DSA_SEC   = contents of $(OUT)/key1/ml-dsa-65.sec"
+	@echo "     RELEASE_KEY2_ED25519_SEC / RELEASE_KEY2_ML_DSA_SEC  (holder 2)"
+	@echo "     RELEASE_KEY3_ED25519_SEC / RELEASE_KEY3_ML_DSA_SEC  (holder 3, optional online)"
+	@echo "     RELEASE_KEYSET_JSON       = contents of $(OUT)/vendor_keys.json"
+	@echo "4. Fingerprint printout above goes to keys/release/README.adoc + landing."
+	@echo "5. Smoke: KEY_DIRS='$(OUT)/key1 $(OUT)/key2' make release-sign VERSION=v0.0.0-rc.1"
+	@printf '\033[31mNever commit *.sec. Single key cannot sign a valid release (threshold 2).\033[0m\n'
 
 # Staged release layout: out/release/$(VERSION)/amiterra-cli-*
 VERSION ?=
