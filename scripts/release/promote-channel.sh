@@ -24,7 +24,11 @@ mkdir -p "${OUT_DIR}"
 AMI="${ROOT}/target/release/amiterra-release"
 [ -x "${AMI}" ] || AMI="${ROOT}/target/debug/amiterra-release"
 
-if [ -z "${KEY_DIRS:-}" ] && [ -n "${KEY_DIR:-}" ]; then
+# Threshold secrets win over a bare --key-dir that holds no key files.
+if [ -n "${KEY1_ED25519_SEC:-}" ]; then
+  KEY_DIRS=""
+fi
+if [ -z "${KEY_DIRS:-}" ] && [ -n "${KEY_DIR:-}" ] && [ -f "${KEY_DIR}/ed25519.sec" ]; then
   KEY_DIRS="${KEY_DIR}"
 fi
 if [ -z "${KEY_DIRS:-}" ]; then
