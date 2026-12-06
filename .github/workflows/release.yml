@@ -425,15 +425,18 @@ jobs:
             cargo build --release --locked --bin amiterra-release
             RELBIN=./target/release/amiterra-release
             EK="${RUNNER_TEMP}/eph-keys"
-            rm -rf "$EK" "$RUNNER_TEMP/prev-bundle" "$RUNNER_TEMP/cur-bundle"
+            PB="${RUNNER_TEMP}/prev-bundle"
+            rm -rf "$EK" "$PB"
             $RELBIN keygen --out "$EK" --keyset-id e2e-gate --n 1 --threshold 1
-            for d in prev-bundle cur-bundle; do
-              mkdir -p "${RUNNER_TEMP}/${d}"
-              cp "../out/release/${NEW}/"amiterra-cli-* "${RUNNER_TEMP}/${d}/" 2>/dev/null || true
+            mkdir -p "$PB"
+            # Stub target whose --version matches the manifest (health-check).
+            for t in linux-x86_64 linux-aarch64 darwin-x86_64 darwin-aarch64; do
+              printf '#!/bin/sh\necho "amiterra v0.0.0-e2e-prev"\n' > "$PB/amiterra-cli-$t"
+              chmod +x "$PB/amiterra-cli-$t"
             done
-            $RELBIN manifest --dir "${RUNNER_TEMP}/prev-bundle" --version v0.0.0-e2e-prev
-            $RELBIN sign --dir "${RUNNER_TEMP}/prev-bundle" --key-dir "$EK"
-            $AMI update --from "${RUNNER_TEMP}/prev-bundle" --yes --keyset "$EK/vendor_keys.json"
+            $RELBIN manifest --dir "$PB" --version v0.0.0-e2e-prev
+            $RELBIN sign --dir "$PB" --key-dir "$EK"
+            $AMI update --from "$PB" --yes --keyset "$EK/vendor_keys.json"
           fi
           "$AMITERRA_INSTALL_DIR/amiterra" --version
 
