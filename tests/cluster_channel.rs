@@ -102,7 +102,7 @@ async fn negative_worker_cannot_publish_membership() {
     assert!(w.handle_inbound(&env).is_err());
     // collector rejects worker-authored membership
     assert!(matches!(col.handle_inbound(&env), CollectorEffect::Rejected(_)));
-    let _ = sub.try_recv();
+    let _ = sub.rx.try_recv();
 }
 
 #[tokio::test]
