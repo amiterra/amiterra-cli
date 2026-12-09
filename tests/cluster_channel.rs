@@ -27,10 +27,10 @@ fn new_worker(dir: &std::path::Path) -> Worker {
 
 #[tokio::test]
 async fn positive_heartbeat_then_membership_roundtrip() {
-    let d = tempdir().unwrap();
+    let _d = tempdir().unwrap();
     let mut col = Collector::new(collector_id(), 1);
     col.accept_join("n2", AgentRole::Worker).unwrap();
-    let mut w = new_worker(d.path());
+    let mut w = new_worker(_d.path());
     let t = MockTransport::new();
 
     // worker -> collector heartbeat
@@ -64,10 +64,10 @@ async fn negative_foreign_cluster_rejected() {
 
 #[tokio::test]
 async fn negative_replay_heartbeat_dropped() {
-    let d = tempdir().unwrap();
+    let _d = tempdir().unwrap();
     let mut col = Collector::new(collector_id(), 1);
     col.accept_join("n2", AgentRole::Worker).unwrap();
-    let mut w = new_worker(d.path());
+    let mut w = new_worker(_d.path());
     let t = MockTransport::new();
     w.send_heartbeat(&t).await.unwrap();
     let env = t.published().await[0].1.clone();
@@ -77,10 +77,10 @@ async fn negative_replay_heartbeat_dropped() {
 
 #[tokio::test]
 async fn negative_worker_cannot_publish_membership() {
-    let d = tempdir().unwrap();
+    let _d = tempdir().unwrap();
     let mut col = Collector::new(collector_id(), 1);
     col.accept_join("n2", AgentRole::Worker).unwrap();
-    let mut w = new_worker(d.path());
+    let mut w = new_worker(_d.path());
     let t = MockTransport::new();
     let mut sub = t.subscribe(&membership_key("c-e2e")).await.unwrap();
     // worker tries to send membership as if it were collector
@@ -102,7 +102,7 @@ async fn negative_worker_cannot_publish_membership() {
     assert!(w.handle_inbound(&env).is_err());
     // collector rejects worker-authored membership
     assert!(matches!(col.handle_inbound(&env), CollectorEffect::Rejected(_)));
-    let _ = &mut sub;
+    let _ = sub.try_recv();
 }
 
 #[tokio::test]
@@ -170,10 +170,10 @@ async fn schema_version_incompatible_rejected() {
 
 #[tokio::test]
 async fn many_heartbeats_bounded_no_duplicate_seq() {
-    let d = tempdir().unwrap();
+    let _d = tempdir().unwrap();
     let mut col = Collector::new(collector_id(), 1);
     col.accept_join("n2", AgentRole::Worker).unwrap();
-    let mut w = new_worker(d.path());
+    let mut w = new_worker(_d.path());
     let t = MockTransport::new();
     for _ in 0..5 {
         w.send_heartbeat(&t).await.unwrap();

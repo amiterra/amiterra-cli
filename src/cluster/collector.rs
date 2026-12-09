@@ -101,6 +101,12 @@ impl Collector {
             self.metrics.msgs_dropped += 1;
             return CollectorEffect::Rejected("expired".into());
         }
+        // Unknown senders must not occupy the anti-replay map (R18a):
+        // only joined agents get (epoch,seq) tracking.
+        if env.kind == EnvelopeKind::Heartbeat && self.membership.agent(&env.agent_id).is_none() {
+            self.metrics.msgs_dropped += 1;
+            return CollectorEffect::Rejected("unknown agent_id".into());
+        }
         if !self.anti_replay.accept(env) {
             self.metrics.msgs_dropped += 1;
             return CollectorEffect::Rejected("replay".into());
@@ -118,11 +124,6 @@ impl Collector {
         if env.role != crate::cluster::identity::AgentRole::Worker {
             self.metrics.msgs_dropped += 1;
             return CollectorEffect::Rejected("heartbeat must be from worker role".into());
-        }
-        if self.membership.agent(&env.agent_id).is_none() {
-            // Unknown agent: drop (should have join fact).
-            self.metrics.msgs_dropped += 1;
-            return CollectorEffect::Rejected("unknown agent_id".into());
         }
         self.members.insert(
             env.agent_id.clone(),
@@ -150,19 +151,26 @@ impl Collector {
         // Periodic refresh even without changes (R8).
         let _ = changed;
         self.seq += 1;
-        self.membership.epoch = self.epoch;
-        self.membership.seq = self.seq;
-        self.membership.updated_at_utc = now_ms();
+        let next_seq = self.seq;
+        // Build snapshot *before* mutating membership.seq so an encode
+        // failure cannot leave payload/seq inconsistent.
+        let mut snapshot = self.membership.clone();
+        snapshot.epoch = self.epoch;
+        snapshot.seq = next_seq;
+        snapshot.updated_at_utc = now_ms();
         let payload = match encode_payload(&MembershipPayload {
-            membership: self.membership.clone(),
+            membership: snapshot.clone(),
         }) {
             Ok(p) => p,
             Err(e) => {
                 tracing::error!("membership encode failed: {e} — skip publish");
-                self.seq = self.seq.saturating_sub(1); // do not burn seq on failure
+                self.seq = self.seq.saturating_sub(1);
                 return None;
             }
         };
+        self.membership.epoch = snapshot.epoch;
+        self.membership.seq = snapshot.seq;
+        self.membership.updated_at_utc = snapshot.updated_at_utc;
         let env = envelope(
             EnvelopeKind::Membership,
             &self.id,
@@ -227,6 +235,20 @@ mod tests {
             now_ms(),
             vec![],
         )
+    }
+
+    #[test]
+    fn unknown_agent_does_not_consume_anti_replay_slot() {
+        let mut c = collector();
+        // spoofed senders must not fill the anti-replay map
+        for i in 0..200 {
+            let mut e = hb("spoof", 1, i);
+            e.agent_id = format!("spoof-{i}");
+            let _ = c.handle_inbound(&e);
+        }
+        // a legitimate late joiner must still be accepted
+        c.accept_join("n9", AgentRole::Worker).unwrap();
+        assert_eq!(c.handle_inbound(&hb("n9", 1, 1)), CollectorEffect::Accepted);
     }
 
     #[test]

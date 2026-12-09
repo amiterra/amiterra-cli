@@ -143,33 +143,33 @@ impl Worker {
         }
     }
 
-    /// Process inbound envelope (membership from collector only, A4).
+    /// Process inbound envelope. Star topology (0038 §1.2): a worker
+    /// accepts *only* messages from its collector (A4, R4–R6).
     pub fn handle_inbound(&mut self, env: &Envelope) -> Result<(), String> {
         if env.cluster_id != self.id.cluster_id {
             return Err("foreign cluster_id".into());
+        }
+        if !crate::cluster::codec::CODEC_SCHEMA.compatible_with(&env.schema) {
+            return Err(format!(
+                "incompatible schema {}.{}",
+                env.schema.major, env.schema.minor
+            ));
         }
         if env.is_expired_at(now_ms()) {
             self.metrics.msgs_dropped += 1;
             return Err("expired".into());
         }
-        // Membership only from known collector identity (0038 §4.3 A4).
-        if env.kind == EnvelopeKind::Membership {
-            if env.role != crate::cluster::identity::AgentRole::Collector
-                || env.agent_id != self.id.collector_agent_id
-            {
-                return Err("membership from non-collector".into());
-            }
+        // Only the collector may speak to a worker (star topology).
+        if env.role != crate::cluster::identity::AgentRole::Collector
+            || env.agent_id != self.id.collector_agent_id
+        {
+            return Err("message from non-collector".into());
         }
         if !self.anti_replay.accept(env) {
             self.metrics.msgs_dropped += 1;
             return Err("replay".into());
         }
         self.metrics.msgs_received += 1;
-        if env.kind == EnvelopeKind::Heartbeat
-            && env.role != crate::cluster::identity::AgentRole::Worker
-        {
-            return Err("heartbeat must be from worker role".into());
-        }
         if env.kind == EnvelopeKind::Membership {
             let pl: MembershipPayload =
                 decode_payload(&env.payload).map_err(|e| e.to_string())?;
@@ -263,6 +263,22 @@ mod tests {
             d,
         );
         assert!(w.heartbeat().is_err());
+    }
+
+    #[test]
+    fn rejects_any_message_from_non_collector() {
+        let mut w = worker();
+        // heartbeat from another worker — star topology forbids
+        let env = envelope(
+            EnvelopeKind::Heartbeat,
+            &ClusterIdentity::worker("c1", "n3", "e", "n1"),
+            1,
+            1,
+            60_000,
+            now_ms(),
+            vec![],
+        );
+        assert!(w.handle_inbound(&env).is_err());
     }
 
     #[test]
