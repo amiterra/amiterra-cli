@@ -98,6 +98,11 @@ impl Collector {
         if env.cluster_id != self.id.cluster_id {
             return CollectorEffect::Rejected("foreign cluster_id".into());
         }
+        // R15 / 0038 §3.2: stale snapshots must not resurrect.
+        if env.is_expired_at(now_ms()) {
+            self.metrics.msgs_dropped += 1;
+            return CollectorEffect::Rejected("expired".into());
+        }
         if !self.anti_replay.accept(env) {
             self.metrics.msgs_dropped += 1;
             return CollectorEffect::Rejected("replay".into());
@@ -211,9 +216,17 @@ mod tests {
             epoch,
             seq,
             60000,
-            0,
+            now_ms(),
             vec![],
         )
+    }
+
+    #[test]
+    fn rejects_expired_heartbeat() {
+        let mut c = collector();
+        let mut e = hb("n2", 1, 1);
+        e.sent_at_utc = now_ms().saturating_sub(120_000);
+        assert!(matches!(c.handle_inbound(&e), CollectorEffect::Rejected(_)));
     }
 
     #[test]

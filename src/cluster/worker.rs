@@ -150,6 +150,10 @@ impl Worker {
         if env.cluster_id != self.id.cluster_id {
             return Err("foreign cluster_id".into());
         }
+        if env.is_expired_at(now_ms()) {
+            self.metrics.msgs_dropped += 1;
+            return Err("expired".into());
+        }
         // Membership only from known collector identity (0038 §4.3 A4).
         if env.kind == EnvelopeKind::Membership {
             if env.role != crate::cluster::identity::AgentRole::Collector

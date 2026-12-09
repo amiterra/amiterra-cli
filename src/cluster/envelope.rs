@@ -78,27 +78,53 @@ impl Envelope {
     }
 }
 
+impl Envelope {
+    /// Freshness check against *receive* time (0038 §3.2, R15): `ttl_ms==0`
+    /// means "no TTL constraint" (commands may set longer/shorter explicitly).
+    pub fn is_expired_at(&self, recv_unix_ms: u64) -> bool {
+        if self.ttl_ms == 0 {
+            return false;
+        }
+        recv_unix_ms.saturating_sub(self.sent_at_utc) > u64::from(self.ttl_ms)
+    }
+}
+
 /// Track (epoch, seq) per peer and enforce anti-replay.
-#[derive(Debug, Default)]
+///
+/// Map is bounded (`max_peers`) — unknown agent_ids must not grow memory
+/// without limit (R18a). Callers should pass only *known* peers; the cap is
+/// a second line of defence.
+#[derive(Debug)]
 pub struct AntiReplay {
     last: std::collections::HashMap<String, (u64, u64)>,
+    max_peers: usize,
 }
 
 impl AntiReplay {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_max_peers(128)
+    }
+
+    pub fn with_max_peers(max_peers: usize) -> Self {
+        Self {
+            last: std::collections::HashMap::new(),
+            max_peers: max_peers.max(1),
+        }
     }
 
     /// Returns true and records progress when the envelope is fresh.
     pub fn accept(&mut self, env: &Envelope) -> bool {
         let key = env.agent_id.clone();
         let last = self.last.get(&key).copied();
-        if env.is_fresh_after(last) {
-            self.last.insert(key, (env.epoch, env.seq));
-            true
-        } else {
-            false
+        if !env.is_fresh_after(last) {
+            return false;
         }
+        if last.is_none() && self.last.len() >= self.max_peers {
+            // Do not admit new peers past the cap (R18a).
+            return false;
+        }
+        self.last.insert(key, (env.epoch, env.seq));
+        true
     }
 }
 
@@ -145,6 +171,33 @@ mod tests {
         assert!(ar.accept(&env(1, 1)));
         assert!(!ar.accept(&env(1, 1)));
         assert!(ar.accept(&env(1, 2)));
+    }
+
+    #[test]
+    fn ttl_expiry_by_receive_time() {
+        let mut e = env(1, 1);
+        e.sent_at_utc = 1000;
+        e.ttl_ms = 500;
+        assert!(!e.is_expired_at(1400));
+        assert!(e.is_expired_at(1600));
+        e.ttl_ms = 0;
+        assert!(!e.is_expired_at(u64::MAX));
+    }
+
+    #[test]
+    fn anti_replay_bounded_peers() {
+        let mut ar = AntiReplay::with_max_peers(2);
+        let mk = |a: &str, seq: u64| {
+            let mut e = env(1, seq);
+            e.agent_id = a.into();
+            e
+        };
+        assert!(ar.accept(&mk("a", 1)));
+        assert!(ar.accept(&mk("b", 1)));
+        // cap reached: new peer c rejected
+        assert!(!ar.accept(&mk("c", 1)));
+        // known peers still work
+        assert!(ar.accept(&mk("a", 2)));
     }
 
     #[test]

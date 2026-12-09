@@ -27,7 +27,9 @@ pub struct ClusterIdentityFile {
 }
 
 impl ClusterIdentityFile {
-    pub fn load_default() -> Option<Self> {
+    /// Load from the first *existing* candidate. A file that exists but is
+    /// invalid is a hard error (do not silently fall through).
+    pub fn load_default() -> Result<Option<Self>, String> {
         let candidates = [
             PathBuf::from("/etc/amiterra/cluster-identity.yaml"),
             {
@@ -35,32 +37,50 @@ impl ClusterIdentityFile {
                 PathBuf::from(home).join(".amiterra/cluster-identity.yaml")
             },
         ];
-        candidates.iter().find_map(|p| Self::load(p).ok())
+        for p in &candidates {
+            if p.exists() {
+                return Self::load(p).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
         let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        serde_yaml::from_str(&raw).map_err(|e| e.to_string())
+        serde_yaml::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    pub fn to_identity(&self) -> ClusterIdentity {
-        let collector_agent_id = self
-            .collector_agent_id
-            .clone()
-            .unwrap_or_else(|| self.agent_id.clone());
-        if self.role == "collector" {
-            ClusterIdentity::collector(
+    pub fn to_identity(&self) -> Result<ClusterIdentity, String> {
+        if self.cluster_id.is_empty() || self.agent_id.is_empty() {
+            return Err("cluster_id/agent_id must be non-empty".into());
+        }
+        if self.collector_endpoint.is_empty() {
+            return Err("collector_endpoint must be non-empty".into());
+        }
+        match self.role.as_str() {
+            "collector" => Ok(ClusterIdentity::collector(
                 &self.cluster_id,
                 &self.agent_id,
                 &self.collector_endpoint,
-            )
-        } else {
-            ClusterIdentity::worker(
-                &self.cluster_id,
-                &self.agent_id,
-                &self.collector_endpoint,
-                collector_agent_id,
-            )
+            )),
+            "worker" => {
+                // Worker must know its collector explicitly (R3) — never
+                // default to self.
+                let collector_agent_id = self
+                    .collector_agent_id
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("worker requires collector_agent_id")?;
+                Ok(ClusterIdentity::worker(
+                    &self.cluster_id,
+                    &self.agent_id,
+                    &self.collector_endpoint,
+                    collector_agent_id,
+                ))
+            }
+            other => Err(format!(
+                "invalid role {other:?}: expected collector|worker"
+            )),
         }
     }
 }
@@ -150,11 +170,76 @@ pub async fn run_worker_channel(
 
 /// Spawn channel runtime if identity file present. Never panics.
 pub fn spawn_if_configured(debug: DebugSwitch) -> bool {
-    let Some(file) = ClusterIdentityFile::load_default() else {
-        return false;
-    };
-    let id = file.to_identity();
-    let interval = Duration::from_secs(HEARTBEAT_INTERVAL_SECS);
-    tokio::spawn(run_worker_channel(id, debug, interval));
-    true
+    match ClusterIdentityFile::load_default() {
+        Ok(None) => false,
+        Ok(Some(file)) => match file.to_identity() {
+            Ok(id) => {
+                let interval = Duration::from_secs(HEARTBEAT_INTERVAL_SECS);
+                tokio::spawn(run_worker_channel(id, debug, interval));
+                true
+            }
+            Err(e) => {
+                tracing::error!("cluster identity invalid: {e}");
+                false
+            }
+        },
+        Err(e) => {
+            tracing::error!("cluster identity file unreadable: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_requires_explicit_collector_agent_id() {
+        let f = ClusterIdentityFile {
+            cluster_id: "c".into(),
+            agent_id: "n2".into(),
+            role: "worker".into(),
+            collector_endpoint: "tls://x".into(),
+            collector_agent_id: None,
+        };
+        assert!(f.to_identity().is_err());
+    }
+
+    #[test]
+    fn worker_identity_carries_collector() {
+        let f = ClusterIdentityFile {
+            cluster_id: "c".into(),
+            agent_id: "n2".into(),
+            role: "worker".into(),
+            collector_endpoint: "tls://x".into(),
+            collector_agent_id: Some("n1".into()),
+        };
+        let id = f.to_identity().unwrap();
+        assert_eq!(id.collector_agent_id, "n1");
+    }
+
+    #[test]
+    fn invalid_role_rejected() {
+        let f = ClusterIdentityFile {
+            cluster_id: "c".into(),
+            agent_id: "n1".into(),
+            role: "Collctor".into(),
+            collector_endpoint: "tls://x".into(),
+            collector_agent_id: None,
+        };
+        assert!(f.to_identity().is_err());
+    }
+
+    #[test]
+    fn empty_fields_rejected() {
+        let f = ClusterIdentityFile {
+            cluster_id: String::new(),
+            agent_id: "n1".into(),
+            role: "collector".into(),
+            collector_endpoint: "tls://x".into(),
+            collector_agent_id: None,
+        };
+        assert!(f.to_identity().is_err());
+    }
 }
