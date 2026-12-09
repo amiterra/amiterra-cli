@@ -174,7 +174,9 @@ impl Worker {
             let pl: MembershipPayload =
                 decode_payload(&env.payload).map_err(|e| e.to_string())?;
             self.membership = Some(pl.membership);
-            if let Err(e) = self.cache.save(self.membership.as_ref().unwrap()) {
+            if let Some(m) = self.membership.as_ref()
+                && let Err(e) = self.cache.save(m)
+            {
                 tracing::warn!("membership cache save failed: {e}");
             }
         }

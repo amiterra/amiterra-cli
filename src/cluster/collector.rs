@@ -103,7 +103,9 @@ impl Collector {
         }
         // Unknown senders must not occupy the anti-replay map (R18a):
         // only joined agents get (epoch,seq) tracking.
-        if env.kind == EnvelopeKind::Heartbeat && self.membership.agent(&env.agent_id).is_none() {
+        if matches!(env.kind, EnvelopeKind::Heartbeat | EnvelopeKind::Leave)
+            && self.membership.agent(&env.agent_id).is_none()
+        {
             self.metrics.msgs_dropped += 1;
             return CollectorEffect::Rejected("unknown agent_id".into());
         }
@@ -115,9 +117,23 @@ impl Collector {
         match env.kind {
             EnvelopeKind::Heartbeat => self.on_heartbeat(env),
             // Membership from workers is not accepted (A4).
-            EnvelopeKind::Membership => CollectorEffect::Rejected("membership only from collector".into()),
+            EnvelopeKind::Membership => {
+                CollectorEffect::Rejected("membership only from collector".into())
+            }
+            EnvelopeKind::Leave => self.on_leave(env),
             _ => CollectorEffect::Ignored,
         }
+    }
+
+    /// Explicit leave (R10): mark Left and drop from membership.
+    fn on_leave(&mut self, env: &Envelope) -> CollectorEffect {
+        if self.membership.agent(&env.agent_id).is_none() {
+            return CollectorEffect::Rejected("unknown agent_id".into());
+        }
+        self.membership.mark_presence(&env.agent_id, Presence::Left);
+        self.membership.remove_left(&env.agent_id);
+        self.members.remove(&env.agent_id);
+        CollectorEffect::Accepted
     }
 
     fn on_heartbeat(&mut self, env: &Envelope) -> CollectorEffect {
@@ -249,6 +265,16 @@ mod tests {
         // a legitimate late joiner must still be accepted
         c.accept_join("n9", AgentRole::Worker).unwrap();
         assert_eq!(c.handle_inbound(&hb("n9", 1, 1)), CollectorEffect::Accepted);
+    }
+
+    #[test]
+    fn leave_removes_agent_from_membership() {
+        let mut c = collector(); // already joined n2
+        assert!(c.membership.agent("n2").is_some());
+        let mut e = hb("n2", 1, 2);
+        e.kind = EnvelopeKind::Leave;
+        assert_eq!(c.handle_inbound(&e), CollectorEffect::Accepted);
+        assert!(c.membership.agent("n2").is_none());
     }
 
     #[test]

@@ -35,6 +35,8 @@ pub enum EnvelopeKind {
     Command,
     CommandResult,
     Diag,
+    /// Explicit agent leave (R10): collector removes from membership.
+    Leave,
 }
 
 /// Wire envelope wrapping every inter-agent message.
