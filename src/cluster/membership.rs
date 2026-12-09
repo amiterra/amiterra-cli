@@ -1,7 +1,6 @@
 //! Cluster membership and worker-side cache (Design 0038 §3.2).
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 
 use crate::cluster::identity::AgentRole;
 

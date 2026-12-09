@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cluster::cli::{write_status, ChannelStatus};
 use crate::cluster::diag::DebugSwitch;
-use crate::cluster::identity::{AgentRole, ClusterIdentity};
+use crate::cluster::identity::ClusterIdentity;
 use crate::cluster::worker::Worker;
 use crate::cluster::HEARTBEAT_INTERVAL_SECS;
 
@@ -106,7 +106,9 @@ pub fn persist_status(
         metrics,
         membership,
     };
-    let _ = write_status(&st);
+    if let Err(e) = write_status(&st) {
+        tracing::warn!("channel status persist failed: {e}");
+    }
 }
 
 /// Background worker loop: heartbeat + status persist (no Zenoh yet —

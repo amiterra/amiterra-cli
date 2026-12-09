@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::cluster::codec::{encode_payload, envelope, MembershipPayload};
 use crate::cluster::envelope::{AntiReplay, Envelope, EnvelopeKind};
-use crate::cluster::guard::{BoundedQueue, ChannelMetrics};
+use crate::cluster::guard::ChannelMetrics;
 use crate::cluster::identity::ClusterIdentity;
 use crate::cluster::membership::{AgentInfo, ClusterMembership, Presence};
 use crate::cluster::transport::{ChannelTransport, QoS};
@@ -33,7 +33,6 @@ pub struct Collector {
     membership: ClusterMembership,
     members: HashMap<String, MemberState>,
     anti_replay: AntiReplay,
-    outbox: BoundedQueue,
     pub metrics: ChannelMetrics,
     epoch: u64,
     seq: u64,
@@ -52,7 +51,6 @@ impl Collector {
             membership,
             members: HashMap::new(),
             anti_replay: AntiReplay::new(),
-            outbox: BoundedQueue::new(256),
             metrics: ChannelMetrics::default(),
             epoch,
             seq: 0,
@@ -117,6 +115,10 @@ impl Collector {
     }
 
     fn on_heartbeat(&mut self, env: &Envelope) -> CollectorEffect {
+        if env.role != crate::cluster::identity::AgentRole::Worker {
+            self.metrics.msgs_dropped += 1;
+            return CollectorEffect::Rejected("heartbeat must be from worker role".into());
+        }
         if self.membership.agent(&env.agent_id).is_none() {
             // Unknown agent: drop (should have join fact).
             self.metrics.msgs_dropped += 1;
@@ -151,10 +153,16 @@ impl Collector {
         self.membership.epoch = self.epoch;
         self.membership.seq = self.seq;
         self.membership.updated_at_utc = now_ms();
-        let payload = encode_payload(&MembershipPayload {
+        let payload = match encode_payload(&MembershipPayload {
             membership: self.membership.clone(),
-        })
-        .unwrap_or_default();
+        }) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::error!("membership encode failed: {e} — skip publish");
+                self.seq = self.seq.saturating_sub(1); // do not burn seq on failure
+                return None;
+            }
+        };
         let env = envelope(
             EnvelopeKind::Membership,
             &self.id,
@@ -219,6 +227,14 @@ mod tests {
             now_ms(),
             vec![],
         )
+    }
+
+    #[test]
+    fn rejects_heartbeat_from_non_worker_role() {
+        let mut c = collector();
+        let mut e = hb("n2", 1, 1);
+        e.role = crate::cluster::identity::AgentRole::Collector;
+        assert!(matches!(c.handle_inbound(&e), CollectorEffect::Rejected(_)));
     }
 
     #[test]

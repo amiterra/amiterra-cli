@@ -6,7 +6,6 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::cluster::envelope::{Envelope, EnvelopeKind, SchemaVersion};
-use crate::cluster::identity::AgentRole;
 use crate::cluster::membership::ClusterMembership;
 
 /// Version reported in every envelope (`SchemaVersion::V1`).

@@ -2,11 +2,11 @@
 //! graceful offline (no flood), pending until join completes.
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::cluster::codec::{decode_payload, encode_payload, envelope, MembershipPayload};
 use crate::cluster::envelope::{AntiReplay, Envelope, EnvelopeKind};
-use crate::cluster::guard::{BoundedQueue, ChannelMetrics, RssWatch};
+use crate::cluster::guard::{ChannelMetrics, RssWatch};
 use crate::cluster::identity::ClusterIdentity;
 use crate::cluster::membership::{ClusterMembership, MembershipCache};
 use crate::cluster::transport::{ChannelTransport, QoS, TransportError};
@@ -31,7 +31,6 @@ pub struct Worker {
     anti_replay: AntiReplay,
     cache: MembershipCache,
     membership: Option<ClusterMembership>,
-    outbox: BoundedQueue,
     pub metrics: ChannelMetrics,
     rss: RssWatch,
     boot_unix_ms: u64,
@@ -52,7 +51,6 @@ impl Worker {
             anti_replay: AntiReplay::new(),
             cache: MembershipCache::new(cache_path, 512 * 1024),
             membership: None,
-            outbox: BoundedQueue::new(256),
             metrics: ChannelMetrics::default(),
             rss: RssWatch::new(RSS_WORKER_BUDGET),
             boot_unix_ms,
@@ -167,6 +165,11 @@ impl Worker {
             return Err("replay".into());
         }
         self.metrics.msgs_received += 1;
+        if env.kind == EnvelopeKind::Heartbeat
+            && env.role != crate::cluster::identity::AgentRole::Worker
+        {
+            return Err("heartbeat must be from worker role".into());
+        }
         if env.kind == EnvelopeKind::Membership {
             let pl: MembershipPayload =
                 decode_payload(&env.payload).map_err(|e| e.to_string())?;

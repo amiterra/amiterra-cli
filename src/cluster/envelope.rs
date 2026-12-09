@@ -76,9 +76,7 @@ impl Envelope {
             }
         }
     }
-}
 
-impl Envelope {
     /// Freshness check against *receive* time (0038 §3.2, R15): `ttl_ms==0`
     /// means "no TTL constraint" (commands may set longer/shorter explicitly).
     pub fn is_expired_at(&self, recv_unix_ms: u64) -> bool {
