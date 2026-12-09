@@ -70,9 +70,16 @@ impl Collector {
     }
 
     /// Register a join fact (0038 §3.1): unique agent_id enforcement (§3.1).
+    /// Only worker role may join; the collector is this instance (Q3).
     pub fn accept_join(&mut self, agent_id: &str, role: crate::cluster::identity::AgentRole) -> Result<(), String> {
+        if role != crate::cluster::identity::AgentRole::Worker {
+            return Err("only worker role may join; collector is the local agent".into());
+        }
         if self.joined_facts.iter().any(|a| a == agent_id) {
             return Err(format!("agent_id {agent_id} already joined"));
+        }
+        if agent_id.is_empty() {
+            return Err("empty agent_id".into());
         }
         self.joined_facts.push(agent_id.to_string());
         self.membership.upsert_agent(AgentInfo::new(agent_id, role));
@@ -258,6 +265,13 @@ mod tests {
     fn join_rejects_duplicate_agent_id() {
         let mut c = collector();
         assert!(c.accept_join("n2", AgentRole::Worker).is_err());
+    }
+
+    #[test]
+    fn join_rejects_collector_role_and_empty_id() {
+        let mut c = collector();
+        assert!(c.accept_join("n9", AgentRole::Collector).is_err());
+        assert!(c.accept_join("", AgentRole::Worker).is_err());
     }
 
     #[tokio::test]

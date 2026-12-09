@@ -97,8 +97,6 @@ impl ClusterMembership {
     /// Remove only on explicit leave (never on unreachable — R7).
     pub fn remove_left(&mut self, agent_id: &str) -> bool {
         let before = self.agents.len();
-        self.agents.retain(|a| a.agent_id != agent_id || a.presence != Presence::Left);
-        // explicit remove
         self.agents.retain(|a| a.agent_id != agent_id);
         self.agents.len() != before
     }

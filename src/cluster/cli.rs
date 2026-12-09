@@ -75,9 +75,23 @@ pub fn debug_flag_path() -> PathBuf {
 pub fn write_status(st: &ChannelStatus) -> Result<()> {
     let dir = state_dir();
     std::fs::create_dir_all(&dir)?;
+    restrict_dir(&dir)?;
     let tmp = dir.join("status.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(st)?)?;
     std::fs::rename(&tmp, status_path())?;
+    Ok(())
+}
+
+/// Local control plane (A12): same trust boundary as a unix socket.
+fn restrict_dir(dir: &std::path::Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut p = std::fs::metadata(dir)?.permissions();
+        p.set_mode(0o700);
+        std::fs::set_permissions(dir, p)?;
+    }
+    let _ = dir;
     Ok(())
 }
 
@@ -90,6 +104,7 @@ pub fn read_status() -> Result<ChannelStatus> {
 pub fn set_debug(on: bool) -> Result<()> {
     let dir = state_dir();
     std::fs::create_dir_all(&dir)?;
+    restrict_dir(&dir)?;
     std::fs::write(debug_flag_path(), if on { b"1" } else { b"0" })?;
     Ok(())
 }
@@ -155,6 +170,18 @@ pub fn handle(cmd: ClusterCommand) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn state_dir_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("cluster-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        restrict_dir(&d).unwrap();
+        let mode = std::fs::metadata(&d).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
 
     #[test]
     fn status_roundtrip_in_temp_state() {
