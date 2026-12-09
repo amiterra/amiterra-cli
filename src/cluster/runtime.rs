@@ -170,14 +170,63 @@ pub async fn run_worker_channel(
     }
 }
 
+/// Collector-side runtime (0038 §6.2): owns membership, persists status for
+/// `ami cluster status` (R19). Heartbeat intake arrives via transport in
+/// production; here we keep the loop responsive and cache-safe.
+pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, interval: Duration) {
+    use crate::cluster::collector::Collector;
+    let mut collector = Collector::new(id.clone(), now_epoch());
+    // Self is always present; workers arrive via join facts / heartbeats.
+    let mut tick = tokio::time::interval(interval);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        if crate::cluster::cli::debug_enabled() {
+            debug.enable();
+        } else {
+            debug.disable();
+        }
+        let _ = collector.tick(std::time::Instant::now());
+        debug.log(&crate::cluster::diag::trace_interaction(
+            "->",
+            "membership",
+            &id.cluster_id,
+            &id.agent_id,
+            0,
+            0,
+        ));
+        persist_status(
+            collector.identity(),
+            "active_online",
+            collector.membership().epoch,
+            collector.membership().seq,
+            debug.enabled(),
+            Some(collector.status_view()),
+            collector.metrics.clone(),
+        );
+    }
+}
+
+fn now_epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// Spawn channel runtime if identity file present. Never panics.
+/// Collector and worker roles get *different* loops (Design 0038 §6).
 pub fn spawn_if_configured(debug: DebugSwitch) -> bool {
     match ClusterIdentityFile::load_default() {
         Ok(None) => false,
         Ok(Some(file)) => match file.to_identity() {
             Ok(id) => {
                 let interval = Duration::from_secs(HEARTBEAT_INTERVAL_SECS);
-                tokio::spawn(run_worker_channel(id, debug, interval));
+                if id.is_collector() {
+                    tokio::spawn(run_collector_channel(id, debug, interval));
+                } else {
+                    tokio::spawn(run_worker_channel(id, debug, interval));
+                }
                 true
             }
             Err(e) => {
@@ -195,6 +244,19 @@ pub fn spawn_if_configured(debug: DebugSwitch) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collector_identity_from_file_is_collector_role() {
+        let f = ClusterIdentityFile {
+            cluster_id: "c".into(),
+            agent_id: "n1".into(),
+            role: "collector".into(),
+            collector_endpoint: "tls://x".into(),
+            collector_agent_id: None,
+        };
+        let id = f.to_identity().unwrap();
+        assert!(id.is_collector());
+    }
 
     #[test]
     fn worker_requires_explicit_collector_agent_id() {

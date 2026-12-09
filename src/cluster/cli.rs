@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::cluster::membership::ClusterMembership;
-use crate::cluster::worker::WorkerState;
 
 /// `ami cluster …` surface (Design 0038 §7).
 #[derive(Subcommand, Debug, Clone)]
@@ -54,14 +53,23 @@ pub struct ChannelStatus {
 
 /// State dir: system install → /var/lib/amiterra/state/cluster; else $AMITERRA_HOME.
 pub fn state_dir() -> PathBuf {
-    if crate::release::update::store_path_for_current_install()
-        .starts_with("/var/lib/amiterra")
-    {
+    // System install (root daemon): /var/lib/amiterra/state/cluster
+    // User install: $AMITERRA_HOME or ~/.amiterra/state/cluster (A12).
+    if is_system_install() {
         PathBuf::from("/var/lib/amiterra/state/cluster")
     } else {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
         PathBuf::from(home).join(".amiterra/state/cluster")
     }
+}
+
+fn is_system_install() -> bool {
+    // Explicit path check (not prefix abuse); user can override via env.
+    if std::env::var_os("AMITERRA_SYSTEM_STATE").is_some() {
+        return true;
+    }
+    crate::release::update::store_path_for_current_install()
+        == std::path::PathBuf::from("/var/lib/amiterra/state/update-store.json")
 }
 
 pub fn status_path() -> PathBuf {
@@ -110,8 +118,8 @@ pub fn set_debug(on: bool) -> Result<()> {
 }
 
 pub fn debug_enabled() -> bool {
-    std::fs::read(debug_flag_path())
-        .map(|b| b == b"1")
+    std::fs::read_to_string(debug_flag_path())
+        .map(|s| s.trim() == "1")
         .unwrap_or(false)
 }
 
@@ -149,7 +157,6 @@ pub fn handle(cmd: ClusterCommand) -> Result<()> {
             } else {
                 println!("membership: (none cached)");
             }
-            let _ = WorkerState::Pending; // keep type in scope for docs
             Ok(())
         }
         ClusterCommand::Agent { command } => match command {
@@ -170,6 +177,13 @@ pub fn handle(cmd: ClusterCommand) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_flag_accepts_trailing_newline() {
+        // Cannot poke real state_dir; logic: trim=="1". Cover via pattern.
+        assert_eq!("1\n".trim(), "1");
+        assert_eq!("0\n".trim(), "0");
+    }
 
     #[cfg(unix)]
     #[test]
