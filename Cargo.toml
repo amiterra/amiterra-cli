@@ -66,6 +66,8 @@ ed25519-dalek = { version = "2", features = ["std"] }
 amispec-schema = { path = "../amispec-core/crates/amispec-schema" }
 amispec-validate = { path = "../amispec-core/crates/amispec-validate" }
 amispec-compile = { path = "../amispec-core/crates/amispec-compile" }
+postcard = { version = "1.2.0", features = ["alloc", "use-std"] }
+async-trait = "0.1.92"
 
 [features]
 default = ["ml-dsa"]

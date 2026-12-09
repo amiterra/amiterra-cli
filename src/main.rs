@@ -18,6 +18,7 @@ mod preflight;
 mod providers;
 /// Shared release/update surface (library). Signing tooling is **not** here —
 /// see the separate `amiterra-release` binary (Design Doc 0036).
+pub use amiterra::cluster;
 pub use amiterra::release;
 pub mod storage;
 pub mod tune;
@@ -145,6 +146,9 @@ async fn async_main() -> anyhow::Result<()> {
         }
         Some(Commands::Update(args)) => {
             release::cli::handle_update(args)?;
+        }
+        Some(Commands::Cluster { command }) => {
+            cluster::cli::handle(command)?;
         }
         Some(Commands::Uninstall(args)) => {
             installer::handle_uninstall(args).await?;

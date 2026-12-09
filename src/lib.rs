@@ -4,6 +4,7 @@
 //! Key generation and signing live exclusively in the `amiterra-release` binary
 //! and never ship inside `dist/` artifacts.
 
+pub mod cluster;
 pub mod release;
 
 /// Version reported by `--version` / health checks.

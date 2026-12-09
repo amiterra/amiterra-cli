@@ -1,0 +1,155 @@
+//! Message envelope (Design 0038 §4.1): schema version, UTC send time,
+//! epoch/seq anti-replay. Ordering truth lives here, not in payloads.
+
+use serde::{Deserialize, Serialize};
+
+use crate::cluster::identity::AgentRole;
+
+/// Semantic version of the wire schema (minor = additive only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaVersion {
+    pub major: u16,
+    pub minor: u16,
+}
+
+impl SchemaVersion {
+    pub const V1: SchemaVersion = SchemaVersion { major: 1, minor: 0 };
+
+    /// N-1 compatibility: same major, remote minor >= our oldest accepted.
+    pub fn compatible_with(&self, other: &SchemaVersion) -> bool {
+        self.major == other.major
+    }
+}
+
+impl core::fmt::Display for SchemaVersion {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvelopeKind {
+    Heartbeat,
+    Membership,
+    Command,
+    CommandResult,
+    Diag,
+}
+
+/// Wire envelope wrapping every inter-agent message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub schema: SchemaVersion,
+    pub cluster_id: String,
+    pub agent_id: String,
+    pub role: AgentRole,
+    pub kind: EnvelopeKind,
+    /// Sender wall clock at send (RFC3339-ish unix millis). Diagnostics only.
+    pub sent_at_utc: u64,
+    /// Sender generation (collector: persisted counter; worker: boot time).
+    pub epoch: u64,
+    /// Monotonic within one epoch (anti-replay).
+    pub seq: u64,
+    /// Freshness hint (ms) evaluated against *receive* time (0038 §3.2).
+    pub ttl_ms: u32,
+    /// Opaque payload (codec-selected format).
+    pub payload: Vec<u8>,
+}
+
+impl Envelope {
+    /// True if this envelope should be accepted given last seen (epoch, seq).
+    ///
+    /// Rules (0038 §4.1/§5.3): accept when epoch grows, or same epoch with
+    /// strictly larger seq. Duplicates and replays are dropped.
+    pub fn is_fresh_after(&self, last: Option<(u64, u64)>) -> bool {
+        match last {
+            None => true,
+            Some((le, ls)) => {
+                if self.epoch > le {
+                    true
+                } else if self.epoch == le {
+                    self.seq > ls
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
+/// Track (epoch, seq) per peer and enforce anti-replay.
+#[derive(Debug, Default)]
+pub struct AntiReplay {
+    last: std::collections::HashMap<String, (u64, u64)>,
+}
+
+impl AntiReplay {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns true and records progress when the envelope is fresh.
+    pub fn accept(&mut self, env: &Envelope) -> bool {
+        let key = env.agent_id.clone();
+        let last = self.last.get(&key).copied();
+        if env.is_fresh_after(last) {
+            self.last.insert(key, (env.epoch, env.seq));
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(epoch: u64, seq: u64) -> Envelope {
+        Envelope {
+            schema: SchemaVersion::V1,
+            cluster_id: "c1".into(),
+            agent_id: "n1".into(),
+            role: AgentRole::Worker,
+            kind: EnvelopeKind::Heartbeat,
+            sent_at_utc: 0,
+            epoch,
+            seq,
+            ttl_ms: 60_000,
+            payload: vec![],
+        }
+    }
+
+    #[test]
+    fn fresh_after_none() {
+        assert!(env(1, 1).is_fresh_after(None));
+    }
+
+    #[test]
+    fn rejects_replay_same_epoch() {
+        assert!(!env(1, 5).is_fresh_after(Some((1, 5))));
+        assert!(!env(1, 4).is_fresh_after(Some((1, 5))));
+        assert!(env(1, 6).is_fresh_after(Some((1, 5))));
+    }
+
+    #[test]
+    fn accepts_new_epoch_even_with_lower_seq() {
+        // Worker reboot: new epoch, seq restarts (0038 §4.1).
+        assert!(env(2, 1).is_fresh_after(Some((1, 100))));
+    }
+
+    #[test]
+    fn anti_replay_tracks_per_agent() {
+        let mut ar = AntiReplay::new();
+        assert!(ar.accept(&env(1, 1)));
+        assert!(!ar.accept(&env(1, 1)));
+        assert!(ar.accept(&env(1, 2)));
+    }
+
+    #[test]
+    fn schema_compat_n_minus_1() {
+        assert!(SchemaVersion::V1.compatible_with(&SchemaVersion { major: 1, minor: 3 }));
+        assert!(!SchemaVersion::V1.compatible_with(&SchemaVersion { major: 2, minor: 0 }));
+    }
+}

@@ -640,6 +640,16 @@ roles:
         rules.roles.keys().collect::<Vec<_>>()
     );
 
+    // Cluster agent channel (Design 0038): worker heartbeat + status persist.
+    {
+        let dbg = crate::cluster::diag::DebugSwitch::new(60);
+        if crate::cluster::runtime::spawn_if_configured(dbg) {
+            info!("cluster agent channel started (see `ami cluster status`)");
+        } else {
+            info!("cluster identity file absent — agent channel idle");
+        }
+    }
+
     // Declarative release reconciler (RuntimeRelease, V6). Starts immediately
     // and must not depend on kubelet readiness — updates are independent of
     // the tuning loop.

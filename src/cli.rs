@@ -83,6 +83,12 @@ pub enum Commands {
     /// Self-update, rollback, and release channel checks (Design Doc 0036)
     Update(crate::release::cli::UpdateArgs),
 
+    /// Cluster agent channel: status and debug (Design Docs 0037/0038)
+    Cluster {
+        #[command(subcommand)]
+        command: crate::cluster::cli::ClusterCommand,
+    },
+
     /// Completely remove Amiterra, stop clusters, and restore host state
     Uninstall(UninstallArgs),
 
