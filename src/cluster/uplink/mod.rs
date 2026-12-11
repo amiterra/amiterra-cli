@@ -11,6 +11,7 @@
 
 pub mod ledger;
 pub mod protocol;
+pub mod session;
 
 /// Key expressions of the uplink (Task 0012 §3.5). Built centrally so the
 /// tenant/agent isolation rule cannot drift.

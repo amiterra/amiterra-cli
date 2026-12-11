@@ -18,6 +18,8 @@ table MetricFB {
 table MetricsBatchFB {
   schema_major: uint16;
   schema_minor: uint16;
+  // Anti-replay identity of the sender: generation + monotonic seq (A3/A13).
+  agent_epoch: uint64;
   seq: uint64;
   samples: [MetricFB];
 }
@@ -26,6 +28,7 @@ table MetricsBatchFB {
 table StateSnapshotFB {
   schema_major: uint16;
   schema_minor: uint16;
+  agent_epoch: uint64;
   seq: uint64;
   updated_at_utc: uint64;
   status: string;

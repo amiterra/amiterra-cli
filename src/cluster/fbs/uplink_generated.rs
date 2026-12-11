@@ -173,8 +173,9 @@ impl<'a> ::flatbuffers::Follow<'a> for MetricsBatchFB<'a> {
 impl<'a> MetricsBatchFB<'a> {
   pub const VT_SCHEMA_MAJOR: ::flatbuffers::VOffsetT = 4;
   pub const VT_SCHEMA_MINOR: ::flatbuffers::VOffsetT = 6;
-  pub const VT_SEQ: ::flatbuffers::VOffsetT = 8;
-  pub const VT_SAMPLES: ::flatbuffers::VOffsetT = 10;
+  pub const VT_AGENT_EPOCH: ::flatbuffers::VOffsetT = 8;
+  pub const VT_SEQ: ::flatbuffers::VOffsetT = 10;
+  pub const VT_SAMPLES: ::flatbuffers::VOffsetT = 12;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -187,6 +188,7 @@ impl<'a> MetricsBatchFB<'a> {
   ) -> ::flatbuffers::WIPOffset<MetricsBatchFB<'bldr>> {
     let mut builder = MetricsBatchFBBuilder::new(_fbb);
     builder.add_seq(args.seq);
+    builder.add_agent_epoch(args.agent_epoch);
     if let Some(x) = args.samples { builder.add_samples(x); }
     builder.add_schema_minor(args.schema_minor);
     builder.add_schema_major(args.schema_major);
@@ -207,6 +209,13 @@ impl<'a> MetricsBatchFB<'a> {
     // Created from valid Table for this object
     // which contains a valid value in this slot
     unsafe { self._tab.get::<u16>(MetricsBatchFB::VT_SCHEMA_MINOR, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn agent_epoch(&self) -> u64 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u64>(MetricsBatchFB::VT_AGENT_EPOCH, Some(0)).unwrap()}
   }
   #[inline]
   pub fn seq(&self) -> u64 {
@@ -232,6 +241,7 @@ impl ::flatbuffers::Verifiable for MetricsBatchFB<'_> {
     v.visit_table(pos)?
      .visit_field::<u16>("schema_major", Self::VT_SCHEMA_MAJOR, false)?
      .visit_field::<u16>("schema_minor", Self::VT_SCHEMA_MINOR, false)?
+     .visit_field::<u64>("agent_epoch", Self::VT_AGENT_EPOCH, false)?
      .visit_field::<u64>("seq", Self::VT_SEQ, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<MetricFB>>>>("samples", Self::VT_SAMPLES, false)?
      .finish();
@@ -241,6 +251,7 @@ impl ::flatbuffers::Verifiable for MetricsBatchFB<'_> {
 pub struct MetricsBatchFBArgs<'a> {
     pub schema_major: u16,
     pub schema_minor: u16,
+    pub agent_epoch: u64,
     pub seq: u64,
     pub samples: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<MetricFB<'a>>>>>,
 }
@@ -250,6 +261,7 @@ impl<'a> Default for MetricsBatchFBArgs<'a> {
     MetricsBatchFBArgs {
       schema_major: 0,
       schema_minor: 0,
+      agent_epoch: 0,
       seq: 0,
       samples: None,
     }
@@ -268,6 +280,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> MetricsBatchFBBuilder<'a, 'b,
   #[inline]
   pub fn add_schema_minor(&mut self, schema_minor: u16) {
     self.fbb_.push_slot::<u16>(MetricsBatchFB::VT_SCHEMA_MINOR, schema_minor, 0);
+  }
+  #[inline]
+  pub fn add_agent_epoch(&mut self, agent_epoch: u64) {
+    self.fbb_.push_slot::<u64>(MetricsBatchFB::VT_AGENT_EPOCH, agent_epoch, 0);
   }
   #[inline]
   pub fn add_seq(&mut self, seq: u64) {
@@ -297,6 +313,7 @@ impl ::core::fmt::Debug for MetricsBatchFB<'_> {
     let mut ds = f.debug_struct("MetricsBatchFB");
       ds.field("schema_major", &self.schema_major());
       ds.field("schema_minor", &self.schema_minor());
+      ds.field("agent_epoch", &self.agent_epoch());
       ds.field("seq", &self.seq());
       ds.field("samples", &self.samples());
       ds.finish()
@@ -321,10 +338,11 @@ impl<'a> ::flatbuffers::Follow<'a> for StateSnapshotFB<'a> {
 impl<'a> StateSnapshotFB<'a> {
   pub const VT_SCHEMA_MAJOR: ::flatbuffers::VOffsetT = 4;
   pub const VT_SCHEMA_MINOR: ::flatbuffers::VOffsetT = 6;
-  pub const VT_SEQ: ::flatbuffers::VOffsetT = 8;
-  pub const VT_UPDATED_AT_UTC: ::flatbuffers::VOffsetT = 10;
-  pub const VT_STATUS: ::flatbuffers::VOffsetT = 12;
-  pub const VT_MEMBERSHIP: ::flatbuffers::VOffsetT = 14;
+  pub const VT_AGENT_EPOCH: ::flatbuffers::VOffsetT = 8;
+  pub const VT_SEQ: ::flatbuffers::VOffsetT = 10;
+  pub const VT_UPDATED_AT_UTC: ::flatbuffers::VOffsetT = 12;
+  pub const VT_STATUS: ::flatbuffers::VOffsetT = 14;
+  pub const VT_MEMBERSHIP: ::flatbuffers::VOffsetT = 16;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -338,6 +356,7 @@ impl<'a> StateSnapshotFB<'a> {
     let mut builder = StateSnapshotFBBuilder::new(_fbb);
     builder.add_updated_at_utc(args.updated_at_utc);
     builder.add_seq(args.seq);
+    builder.add_agent_epoch(args.agent_epoch);
     if let Some(x) = args.membership { builder.add_membership(x); }
     if let Some(x) = args.status { builder.add_status(x); }
     builder.add_schema_minor(args.schema_minor);
@@ -359,6 +378,13 @@ impl<'a> StateSnapshotFB<'a> {
     // Created from valid Table for this object
     // which contains a valid value in this slot
     unsafe { self._tab.get::<u16>(StateSnapshotFB::VT_SCHEMA_MINOR, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn agent_epoch(&self) -> u64 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u64>(StateSnapshotFB::VT_AGENT_EPOCH, Some(0)).unwrap()}
   }
   #[inline]
   pub fn seq(&self) -> u64 {
@@ -398,6 +424,7 @@ impl ::flatbuffers::Verifiable for StateSnapshotFB<'_> {
     v.visit_table(pos)?
      .visit_field::<u16>("schema_major", Self::VT_SCHEMA_MAJOR, false)?
      .visit_field::<u16>("schema_minor", Self::VT_SCHEMA_MINOR, false)?
+     .visit_field::<u64>("agent_epoch", Self::VT_AGENT_EPOCH, false)?
      .visit_field::<u64>("seq", Self::VT_SEQ, false)?
      .visit_field::<u64>("updated_at_utc", Self::VT_UPDATED_AT_UTC, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("status", Self::VT_STATUS, false)?
@@ -409,6 +436,7 @@ impl ::flatbuffers::Verifiable for StateSnapshotFB<'_> {
 pub struct StateSnapshotFBArgs<'a> {
     pub schema_major: u16,
     pub schema_minor: u16,
+    pub agent_epoch: u64,
     pub seq: u64,
     pub updated_at_utc: u64,
     pub status: Option<::flatbuffers::WIPOffset<&'a str>>,
@@ -420,6 +448,7 @@ impl<'a> Default for StateSnapshotFBArgs<'a> {
     StateSnapshotFBArgs {
       schema_major: 0,
       schema_minor: 0,
+      agent_epoch: 0,
       seq: 0,
       updated_at_utc: 0,
       status: None,
@@ -440,6 +469,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> StateSnapshotFBBuilder<'a, 'b
   #[inline]
   pub fn add_schema_minor(&mut self, schema_minor: u16) {
     self.fbb_.push_slot::<u16>(StateSnapshotFB::VT_SCHEMA_MINOR, schema_minor, 0);
+  }
+  #[inline]
+  pub fn add_agent_epoch(&mut self, agent_epoch: u64) {
+    self.fbb_.push_slot::<u64>(StateSnapshotFB::VT_AGENT_EPOCH, agent_epoch, 0);
   }
   #[inline]
   pub fn add_seq(&mut self, seq: u64) {
@@ -477,6 +510,7 @@ impl ::core::fmt::Debug for StateSnapshotFB<'_> {
     let mut ds = f.debug_struct("StateSnapshotFB");
       ds.field("schema_major", &self.schema_major());
       ds.field("schema_minor", &self.schema_minor());
+      ds.field("agent_epoch", &self.agent_epoch());
       ds.field("seq", &self.seq());
       ds.field("updated_at_utc", &self.updated_at_utc());
       ds.field("status", &self.status());

@@ -91,16 +91,16 @@ impl ZenohTransport {
     }
 }
 
-fn quote(p: &Path) -> String {
+pub(crate) fn quote(p: &Path) -> String {
     format!("\"{}\"", p.display())
 }
 
-fn insert_cfg(cfg: &mut zenoh::config::Config, key: &str, value: &str) -> Result<()> {
+pub(crate) fn insert_cfg(cfg: &mut zenoh::config::Config, key: &str, value: &str) -> Result<()> {
     cfg.insert_json5(key, value)
         .map_err(|e| anyhow::anyhow!("zenoh config {key}: {e}"))
 }
 
-fn disable_scouting(cfg: &mut zenoh::config::Config) -> Result<()> {
+pub(crate) fn disable_scouting(cfg: &mut zenoh::config::Config) -> Result<()> {
     insert_cfg(cfg, "scouting/multicast/enabled", "false")?;
     insert_cfg(cfg, "scouting/gossip/enabled", "false")?;
     Ok(())
