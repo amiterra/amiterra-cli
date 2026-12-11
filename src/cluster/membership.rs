@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::cluster::identity::AgentRole;
 
 /// Presence state relative to the collector (0038 §6.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Presence {
     /// Heartbeats recently observed.

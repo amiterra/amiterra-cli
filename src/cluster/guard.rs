@@ -83,6 +83,19 @@ impl BoundedQueue {
     }
 }
 
+/// Current resident set size in bytes (Linux `/proc/self/status`; other
+/// platforms report `None` — budgets only apply where measurable).
+pub fn read_rss_bytes() -> Option<usize> {
+    let raw = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb: usize = rest.trim().trim_end_matches(" kB").trim().parse().ok()?;
+            return Some(kb * 1024);
+        }
+    }
+    None
+}
+
 /// Simple leak detector: record RSS samples; flag growth beyond budget.
 #[derive(Debug)]
 pub struct RssWatch {

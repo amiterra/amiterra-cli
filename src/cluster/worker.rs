@@ -223,6 +223,47 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+impl Worker {
+    /// Feed an RSS sample into the leak detector (R18b). Returns true when
+    /// over budget (caller logs a warning — never a crash).
+    pub fn observe_rss(&mut self) -> bool {
+        match crate::cluster::guard::read_rss_bytes() {
+            Some(bytes) => self.rss.sample(bytes),
+            None => false,
+        }
+    }
+
+    /// Explicit leave (R10): this node is going away — tell the collector so
+    /// it can drop us from membership immediately.
+    pub fn leave(&mut self) -> Result<Envelope, String> {
+        if self.state == WorkerState::Pending {
+            return Err("pending: join not finished".into());
+        }
+        self.seq += 1;
+        Ok(envelope(
+            EnvelopeKind::Leave,
+            &self.id,
+            self.epoch,
+            self.seq,
+            0,
+            now_ms(),
+            Vec::new(),
+        ))
+    }
+
+    /// Publish the leave notification (reliable, never lost silently).
+    pub async fn send_leave(
+        &mut self,
+        transport: &dyn ChannelTransport,
+    ) -> Result<(), TransportError> {
+        let env = self.leave().map_err(TransportError::Send)?;
+        let key = crate::cluster::collector::heartbeat_key(&self.id.cluster_id, &self.id.agent_id);
+        transport.publish(&key, env, QoS::ReliableBlock).await?;
+        self.metrics.msgs_sent += 1;
+        Ok(())
+    }
+}
+
 /// Periodic driver helper (used by daemon loop / tests).
 pub async fn run_heartbeat_loop(
     worker: &mut Worker,
@@ -316,6 +357,18 @@ mod tests {
         );
         w.handle_inbound(&env).unwrap();
         assert_eq!(w.membership().unwrap().seq, 3);
+    }
+
+    #[tokio::test]
+    async fn leave_is_published_and_reaches_collector() {
+        let mut w = worker();
+        w.mark_joined();
+        let t = MockTransport::new();
+        w.send_leave(&t).await.unwrap();
+        let published = t.published().await;
+        assert_eq!(published.len(), 1);
+        assert_eq!(published[0].1.kind, EnvelopeKind::Leave);
+        assert_eq!(w.metrics.msgs_sent, 1);
     }
 
     #[tokio::test]

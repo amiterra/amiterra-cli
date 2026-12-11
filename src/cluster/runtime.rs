@@ -160,6 +160,7 @@ pub async fn run_worker_channel(
                 t
             }
             Err(e) => {
+                worker.metrics.reconnects += 1;
                 tracing::warn!("channel connect to {host} failed: {e:#}");
                 tokio::time::sleep(backoff.next_delay()).await;
                 continue;
@@ -174,11 +175,21 @@ pub async fn run_worker_channel(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                _ = shutdown_signal() => {
+                    // R10: announce the departure before the process exits.
+                    if let Err(e) = worker.send_leave(&transport).await {
+                        tracing::warn!("leave notification failed: {e}");
+                    }
+                    return;
+                }
                 _ = tick.tick() => {
                     if crate::cluster::cli::debug_enabled() {
                         debug.enable();
                     } else {
                         debug.disable();
+                    }
+                    if worker.observe_rss() {
+                        tracing::warn!("worker RSS exceeds the channel budget (R18b)");
                     }
                     match worker.send_heartbeat(&transport).await {
                         Ok(()) => {
@@ -197,6 +208,8 @@ pub async fn run_worker_channel(
                             break;
                         }
                     }
+                    let mut metrics = worker.metrics.clone();
+                    metrics.queue_depth = sub.as_ref().map(|s| s.rx.len() as u32).unwrap_or(0);
                     persist_status(
                         worker.identity(),
                         match worker.state() {
@@ -208,7 +221,7 @@ pub async fn run_worker_channel(
                         0,
                         debug.enabled(),
                         worker.membership().cloned(),
-                        worker.metrics.clone(),
+                        metrics,
                     );
                 }
                 ev = recv_event(&mut sub) => {
@@ -220,6 +233,28 @@ pub async fn run_worker_channel(
                 }
             }
         }
+    }
+}
+
+/// Resolve on SIGINT/SIGTERM (systemd stop) — drives the graceful leave.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
     }
 }
 
@@ -245,7 +280,8 @@ async fn recv_event(
 pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, interval: Duration) {
     use crate::cluster::collector::Collector;
     use crate::cluster::transport::{ChannelTransport, QoS};
-    let mut collector = Collector::new(id.clone(), now_epoch());
+    let state = crate::cluster::cli::state_dir();
+    let mut collector = Collector::new(id.clone(), next_collector_epoch(&state));
 
     // Join-time enrollment endpoint (Design 0038 §2.2 bootstrap-flow):
     // serves node certificates over pinned TLS; token auth inside.
@@ -306,6 +342,9 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
                 } else {
                     debug.disable();
                 }
+                if collector.observe_rss() {
+                    tracing::warn!("collector RSS exceeds the channel budget (R18b)");
+                }
                 if let Some(env) = collector.tick(std::time::Instant::now()) {
                     debug.log(&crate::cluster::diag::trace_interaction(
                         "->",
@@ -320,6 +359,8 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
                         tracing::warn!("membership publish failed: {e}");
                     }
                 }
+                let mut metrics = collector.metrics.clone();
+                metrics.queue_depth = sub.as_ref().map(|s| s.rx.len() as u32).unwrap_or(0);
                 persist_status(
                     collector.identity(),
                     "active_online",
@@ -327,7 +368,7 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
                     collector.membership().seq,
                     debug.enabled(),
                     Some(collector.status_view()),
-                    collector.metrics.clone(),
+                    metrics,
                 );
             }
             ev = recv_event(&mut sub) => {
@@ -346,6 +387,38 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
         }
     }
 }
+/// Persistent monotonic collector epoch (0038 §4.1): +1 at every process
+/// start, durable on disk; a missing/corrupt file falls back to boot time —
+/// with the fallback *written* so the counter restarts deterministically
+/// (A10: no split-brain from clock rollback).
+pub fn next_collector_epoch(state_dir: &Path) -> u64 {
+    let path = state_dir.join("channel-epoch");
+    let previous = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok());
+    let boot = now_epoch();
+    let next = match previous {
+        Some(p) if p >= boot => p + 1, // counter ahead of the clock: keep growing
+        Some(p) => {
+            // Clock moved past a corrupt/old counter — rebase on boot time.
+            let _ = p;
+            boot
+        }
+        None => boot,
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = state_dir.join("channel-epoch.tmp");
+    if std::fs::write(&tmp, format!("{next}\n")).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+        if let Ok(f) = std::fs::File::open(&path) {
+            let _ = f.sync_all();
+        }
+    }
+    next
+}
+
 fn now_epoch() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -377,6 +450,34 @@ pub fn spawn_if_configured(debug: DebugSwitch) -> bool {
             tracing::error!("cluster identity file unreadable: {e}");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod epoch_tests {
+    use super::next_collector_epoch;
+
+    #[test]
+    fn epoch_is_persistent_and_monotonic() {
+        let dir = tempfile::tempdir().unwrap();
+        let e1 = next_collector_epoch(dir.path());
+        let e2 = next_collector_epoch(dir.path());
+        assert!(e2 > e1, "epoch must grow across restarts: {e1} -> {e2}");
+    }
+
+    #[test]
+    fn corrupt_epoch_file_rebases_and_rewrites() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("channel-epoch"), "not-a-number").unwrap();
+        let e = next_collector_epoch(dir.path());
+        assert!(e > 0);
+        // The fallback is persisted immediately (mandatory write, 0038 §4.1).
+        let stored = std::fs::read_to_string(dir.path().join("channel-epoch"))
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap();
+        assert_eq!(stored, e);
     }
 }
 

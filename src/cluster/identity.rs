@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Role of an agent inside its cluster.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentRole {
     /// Control-plane node: the one collector for this cluster (Q3).

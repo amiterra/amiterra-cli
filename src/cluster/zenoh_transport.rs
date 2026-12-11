@@ -146,25 +146,60 @@ impl ChannelTransport for ZenohTransport {
             .declare_subscriber(key)
             .await
             .map_err(|e| TransportError::Send(format!("subscribe {key}: {e}")))?;
-        // Bounded queue (A6/R18a): never grow without limit; drop when full.
+        // Bounded, priority-aware staging (A6/A7/R18a): heartbeats/diag drop
+        // first under pressure; membership/commands block the pump instead of
+        // being lost. Memory is hard-capped by the queue capacity.
         let (tx, rx) = tokio::sync::mpsc::channel::<ChannelEvent>(256);
+        let queue = Arc::new(std::sync::Mutex::new(super::guard::BoundedQueue::new(256)));
+        let pump_queue = Arc::clone(&queue);
         let task = tokio::spawn(async move {
+            use super::envelope::EnvelopeKind;
+            use std::time::Duration;
+            let mut flush = tokio::time::interval(Duration::from_millis(50));
             loop {
-                match subscriber.recv_async().await {
-                    Ok(sample) => {
-                        let bytes = sample.payload().to_bytes();
-                        match FbsCodec.decode(&bytes) {
-                            Ok(env) => {
-                                if tx.send(ChannelEvent::Message(env)).await.is_err() {
-                                    break; // receiver dropped
+                tokio::select! {
+                    sample = subscriber.recv_async() => {
+                        let Ok(sample) = sample else { break };
+                        let bytes = sample.payload().to_bytes().into_owned();
+                        if bytes.len() > crate::cluster::bootstrap::MAX_FRAME {
+                            tracing::debug!(
+                                "oversized channel message ({} bytes) dropped",
+                                bytes.len()
+                            );
+                            continue;
+                        }
+                        let qos = match FbsCodec.decode(&bytes) {
+                            Ok(env) => match env.kind {
+                                EnvelopeKind::Heartbeat | EnvelopeKind::Diag => QoS::BestEffort,
+                                EnvelopeKind::Command | EnvelopeKind::CommandResult => {
+                                    QoS::ReliableBlock
                                 }
-                            }
+                                _ => QoS::Reliable,
+                            },
                             Err(e) => {
                                 tracing::debug!("undecodable channel message dropped: {e}");
+                                continue;
+                            }
+                        };
+                        pump_queue.lock().expect("queue poisoned").push(qos, bytes);
+                    }
+                    _ = flush.tick() => {
+                        loop {
+                            let next = pump_queue.lock().expect("queue poisoned").pop();
+                            let Some((qos, bytes)) = next else { break };
+                            let Ok(env) = FbsCodec.decode(&bytes) else { continue };
+                            let delivered = if qos == QoS::BestEffort {
+                                // Lossy class: drop under pressure (A7).
+                                tx.try_send(ChannelEvent::Message(env)).is_ok()
+                            } else {
+                                // Reliability classes wait for space (bounded block).
+                                tx.send(ChannelEvent::Message(env)).await.is_ok()
+                            };
+                            if !delivered {
+                                break;
                             }
                         }
                     }
-                    Err(_) => break,
                 }
             }
         });
@@ -337,6 +372,30 @@ mod tests {
                 assert_eq!(env.payload, vec![9, 9]);
             }
             other => panic!("unexpected event: {other:?}"),
+        }
+
+        // Soak-lite (A6): a burst must arrive in order and in full.
+        const BURST: u64 = 50;
+        for seq in 2..=BURST + 1 {
+            client
+                .publish(
+                    "internal/c-t/agent/node-b/heartbeat",
+                    envelope("node-b", seq),
+                    QoS::BestEffort,
+                )
+                .await
+                .unwrap();
+        }
+        let mut seen = 1u64;
+        while seen <= BURST {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), sub.rx.recv())
+                .await
+                .expect("burst must drain")
+                .expect("subscription open");
+            if let ChannelEvent::Message(env) = ev {
+                assert!(env.seq > seen, "messages must stay ordered");
+                seen = env.seq;
+            }
         }
     }
 

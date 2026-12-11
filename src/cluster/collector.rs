@@ -33,6 +33,10 @@ pub struct MemberState {
     pub presence: Presence,
 }
 
+/// Cadence cap for membership snapshots (0038 §5.2: event-driven, with a
+/// periodic refresh at most once per five minutes — never per tick).
+pub const MEMBERSHIP_REFRESH: Duration = Duration::from_secs(300);
+
 pub struct Collector {
     id: ClusterIdentity,
     membership: ClusterMembership,
@@ -43,6 +47,12 @@ pub struct Collector {
     seq: u64,
     heartbeat_interval: Duration,
     joined_facts: Vec<String>, // agent_ids from join (authoritative set)
+    /// Last membership publish (cadence control).
+    last_publish: Option<std::time::Instant>,
+    /// Structure fingerprint of the last publish (change detection).
+    last_fingerprint: Option<u64>,
+    /// RSS leak detector (R18b).
+    rss: crate::cluster::guard::RssWatch,
 }
 
 impl Collector {
@@ -61,7 +71,32 @@ impl Collector {
             seq: 0,
             heartbeat_interval: Duration::from_secs(HEARTBEAT_INTERVAL_SECS),
             joined_facts: vec![],
+            last_publish: None,
+            last_fingerprint: None,
+            rss: crate::cluster::guard::RssWatch::new(crate::cluster::RSS_COLLECTOR_BUDGET),
         }
+    }
+
+    /// Feed an RSS sample into the leak detector (R18b).
+    pub fn observe_rss(&mut self) -> bool {
+        match crate::cluster::guard::read_rss_bytes() {
+            Some(bytes) => self.rss.sample(bytes),
+            None => false,
+        }
+    }
+
+    /// Cheap structure fingerprint (ids + presence + roles) — publish on
+    /// change, not on every tick (R8/0038 §5.2).
+    fn membership_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for a in &self.membership.agents {
+            a.agent_id.hash(&mut h);
+            a.presence.hash(&mut h);
+            a.role.hash(&mut h);
+        }
+        self.membership.collector_agent_id.hash(&mut h);
+        h.finish()
     }
 
     pub fn membership(&self) -> &ClusterMembership {
@@ -169,8 +204,16 @@ impl Collector {
                 changed = true;
             }
         }
-        // Periodic refresh even without changes (R8).
-        let _ = changed;
+        // Cadence: publish on structure change, or when the refresh window
+        // (5 min) elapses — a plain heartbeat never forces a republish.
+        let fingerprint = self.membership_fingerprint();
+        let due = self
+            .last_publish
+            .map(|t| now.duration_since(t) >= MEMBERSHIP_REFRESH)
+            .unwrap_or(true);
+        if !changed && !due && self.last_fingerprint == Some(fingerprint) {
+            return None;
+        }
         self.seq += 1;
         let next_seq = self.seq;
         // Build snapshot *before* mutating membership.seq so an encode
@@ -193,6 +236,8 @@ impl Collector {
             now_ms(),
             payload,
         );
+        self.last_publish = Some(now);
+        self.last_fingerprint = Some(fingerprint);
         Some(env)
     }
 
@@ -288,6 +333,35 @@ mod tests {
         let mut e = hb("n2", 1, 1);
         e.sent_at_utc = now_ms().saturating_sub(120_000);
         assert!(matches!(c.handle_inbound(&e), CollectorEffect::Rejected(_)));
+    }
+
+    #[test]
+    fn membership_publish_follows_change_and_refresh_cadence() {
+        let mut c = Collector::new(
+            ClusterIdentity::collector("c1", "collector-1", "e"),
+            7,
+        );
+        let t0 = std::time::Instant::now();
+        // First tick is due (nothing published yet).
+        assert!(c.tick(t0).is_some(), "initial snapshot must publish");
+        // Unchanged structure, fresh window: no republish (0038 §5.2).
+        assert!(
+            c.tick(t0 + std::time::Duration::from_secs(30)).is_none(),
+            "plain ticks must not republish membership"
+        );
+        // Refresh window elapsed: periodic republish keeps R8 fresh.
+        assert!(
+            c.tick(t0 + MEMBERSHIP_REFRESH + std::time::Duration::from_secs(1)).is_some(),
+            "periodic refresh must publish"
+        );
+        // A join is a structural change: publish immediately.
+        c.accept_join("node-b", crate::cluster::identity::AgentRole::Worker)
+            .unwrap();
+        assert!(
+            c.tick(t0 + MEMBERSHIP_REFRESH + std::time::Duration::from_secs(2))
+                .is_some(),
+            "structure change must publish immediately"
+        );
     }
 
     #[test]

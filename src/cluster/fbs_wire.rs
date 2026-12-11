@@ -276,6 +276,27 @@ mod tests {
     }
 
     #[test]
+    fn envelope_accepts_newer_minor_within_major() {
+        // Q14: minor = additive; N-1 agents interoperate within one major.
+        let codec = FbsCodec;
+        let env = Envelope {
+            schema: SchemaVersion { major: 1, minor: 9 },
+            cluster_id: "c".into(),
+            agent_id: "a".into(),
+            role: AgentRole::Worker,
+            kind: EnvelopeKind::Heartbeat,
+            sent_at_utc: 0,
+            epoch: 1,
+            seq: 1,
+            ttl_ms: 0,
+            payload: vec![1],
+        };
+        let bytes = codec.encode(&env).unwrap();
+        let back = codec.decode(&bytes).unwrap();
+        assert_eq!(back.schema.minor, 9);
+    }
+
+    #[test]
     fn envelope_rejects_other_major() {
         let codec = FbsCodec;
         let env = Envelope {
