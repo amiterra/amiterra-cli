@@ -337,6 +337,63 @@ mod tests {
         }
     }
 
+    /// Load calibration (Task 0012 §6): a burst of realistic metric batches
+    /// must cross the live link intact and well inside a generous budget.
+    /// The measured throughput is printed for the budget table (0038 §13).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn load_burst_delivers_every_batch() {
+        const BATCHES: u64 = 200;
+        const SAMPLES: usize = 8;
+        let fx = platform_fixture("load");
+        let Some(platform) = start_platform(&fx).await else {
+            return;
+        };
+        let cfg = test_config(&fx);
+        let mut agent = UplinkSession::open(&cfg, 9).await.expect("uplink opens");
+        let mut plat_metrics = platform
+            .declare_subscriber(fx.keys.metrics_publish())
+            .await
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        for i in 0..BATCHES {
+            let samples = (0..SAMPLES)
+                .map(|j| MetricSample {
+                    metric_id: (j as u32 % 8) + 1,
+                    value: i as i64,
+                    captured_at_utc: now_ms(),
+                    delta: true,
+                })
+                .collect();
+            agent.publish_metrics(samples).await.expect("publish");
+        }
+
+        let mut received = 0u64;
+        while received < BATCHES {
+            let sample = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                plat_metrics.recv_async(),
+            )
+            .await
+            .expect("burst must drain inside the budget")
+            .unwrap();
+            let batch = decode_metrics_batch(&sample.payload().to_bytes()).unwrap();
+            assert_eq!(batch.samples.len(), SAMPLES);
+            received += 1;
+        }
+        let elapsed = started.elapsed();
+        let rate = (BATCHES * SAMPLES as u64) as f64 / elapsed.as_secs_f64().max(0.001);
+        eprintln!(
+            "calibration: {BATCHES} batches x {SAMPLES} samples in {:.2?} ({rate:.0} samples/s)",
+            elapsed
+        );
+        // Generous floor — protects against pathological regressions only.
+        assert!(
+            rate > 100.0,
+            "throughput collapsed: {rate:.0} samples/s"
+        );
+    }
+
     #[test]
     fn pinset_rejects_unpinned_or_empty() {
         let fx = platform_fixture("pin");
