@@ -1,0 +1,27 @@
+= Connect to Console
+:description: Enable the optional uplink from your nodes to console.amiterra.io
+:keywords: console, uplink, telemetry, remote commands
+
+[.lead]
+The uplink is an *optional* channel from your nodes to console.amiterra.io:
+metrics and cluster structure go up, commands come down. Nothing connects
+unless you opt in.
+
+== What it is
+
+* Metrics and structure snapshots flow up in batches; commands flow down and
+  are executed reliably: each command is journaled on the node, idempotent,
+  time-limited, and retried a bounded number of times.
+* Everything is per-node: each node authenticates with its own certificate
+  (mTLS) against a pinned platform fingerprint; traffic is scoped to your
+  tenant and node.
+* No secrets travel in the channel; diagnostics never print keys or tokens.
+
+== Enabling it
+
+Enrollment is explicit: when you connect a node to the console, you receive
+the platform fingerprint and the node certificate to install. Until then the
+node keeps working fully offline — the console is additive, never required.
+
+See also: xref:agent-channel.adoc[Cluster Agent Channel] (node-to-node),
+xref:safety.adoc[Safety & Reversibility].

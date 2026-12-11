@@ -4,6 +4,7 @@
 * xref:commands.adoc[Command Reference]
 * xref:cli-update.adoc[Update & Rollback]
 * xref:agent-channel.adoc[Cluster Agent Channel]
+* xref:connect-console.adoc[Connect to Console]
 * xref:contracts.adoc[Platform Contracts]
 * xref:configuration.adoc[Configuration]
 * xref:topology-exposure.adoc[Topology-driven Exposure]
