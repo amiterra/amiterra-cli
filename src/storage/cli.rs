@@ -15,6 +15,7 @@ pub struct StorageArgs {
 pub enum StorageCommand {
     /// Show storage tier, labels, and next steps
     Status {
+        /// Machine-readable JSON report
         #[arg(long)]
         json: bool,
     },
@@ -23,13 +24,14 @@ pub enum StorageCommand {
         /// Emit JSON document for placement Advisor / UI
         #[arg(long)]
         json: bool,
-        /// Include full device/RAID inventory (debug / storage prepare)
+        /// Include full device/RAID inventory (debug / storage apply)
         #[arg(long)]
         full: bool,
     },
     /// Prepare a dedicated data disk: LVM volume + filesystem + mount at the
     /// data root (opt-in; destructive only to the selected unallocated disk)
-    Prepare {
+    #[command(name = "apply", visible_alias = "prepare")]
+    Apply {
         /// Whole-disk name (e.g. nvme2n1) — must be unallocated/unmounted
         #[arg(long)]
         disk: String,
@@ -43,12 +45,17 @@ pub enum StorageCommand {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Undo prepare: unmount, drop fstab entry, remove the data LV and VG (requires --yes)
+    /// Undo apply: unmount, drop fstab entry, remove the data LV and VG (requires --yes)
     Rollback {
+        /// Volume group name (default: amiterra-data)
         #[arg(long, default_value = prepare::DEFAULT_VG)]
         vg: String,
+        /// Skip interactive confirmation
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Show what would be removed without touching the system
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -186,7 +193,7 @@ pub fn handle_storage(args: StorageArgs) -> Result<()> {
             println!();
             Ok(())
         }
-        StorageCommand::Prepare {
+        StorageCommand::Apply {
             disk,
             vg,
             yes,
@@ -237,7 +244,14 @@ pub fn handle_storage(args: StorageArgs) -> Result<()> {
             );
             Ok(())
         }
-        StorageCommand::Rollback { vg, yes } => {
+        StorageCommand::Rollback { vg, yes, dry_run } => {
+            if dry_run {
+                crate::ui::Ui::header("Storage Rollback (dry-run)", "Nothing will be changed");
+                println!("  would unmount the data root and drop its fstab entry");
+                println!("  would remove logical volume `data` and volume group `{vg}`");
+                crate::ui::Ui::step_info("Dry-run", "No host modifications applied.");
+                return Ok(());
+            }
             prepare::rollback_prepare(&vg, yes)?;
             crate::ui::Ui::step_done(&format!("VG {vg} removed"), None);
             Ok(())

@@ -14,8 +14,9 @@ pub struct GitopsArgs {
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum GitopsCommand {
-    /// Bootstrap Flux and bind it to the Git repository (idempotent converge)
-    Bootstrap {
+    /// Enable the GitOps layer: install Flux and bind it to the Git repository (idempotent converge)
+    #[command(visible_alias = "bootstrap")]
+    Apply {
         /// Remote URL (default: local bare repository on this node)
         #[arg(long)]
         git: Option<String>,
@@ -53,7 +54,7 @@ pub fn handle_gitops(args: GitopsArgs) -> Result<()> {
         .command
         .unwrap_or(GitopsCommand::Status { json: false })
     {
-        GitopsCommand::Bootstrap {
+        GitopsCommand::Apply {
             git,
             branch,
             cluster_id,

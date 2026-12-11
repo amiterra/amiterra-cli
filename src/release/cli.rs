@@ -8,47 +8,65 @@ use crate::release::update::{
     DEFAULT_BASE_URL,
 };
 use anyhow::{bail, Context, Result};
-use clap::Args;
+use clap::{Args, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct UpdateArgs {
-    /// Only report whether an update is available
-    #[arg(long)]
-    pub check: bool,
+    #[command(subcommand)]
+    pub command: Option<UpdateCommand>,
     /// Install a specific version (e.g. v0.2.0)
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub to: Option<String>,
-    /// Roll back to the last known-good version
-    #[arg(long)]
-    pub rollback: bool,
     /// Install from a local signed release directory (offline bundle)
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub from: Option<PathBuf>,
     /// Release channel (default: stable)
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub channel: Option<String>,
     /// Show the plan without touching the system
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub dry_run: bool,
     /// Non-interactive confirmations (downgrade etc.)
-    #[arg(short = 'y', long)]
+    #[arg(short = 'y', long, global = true)]
     pub yes: bool,
     /// Machine-readable report
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub json: bool,
     /// Allow installing a yanked release
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub allow_yanked: bool,
     /// Override vendor keyset (dev/fixtures only — production uses the embedded pinset)
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub keyset: Option<PathBuf>,
     /// Release source: dist | github (default: auto — GitHub for pre-release --to)
-    #[arg(long, value_name = "dist|github")]
+    #[arg(long, value_name = "dist|github", global = true)]
     pub source: Option<String>,
+    /// Alias of `update check` (kept for compatibility)
+    #[arg(long, hide = true)]
+    pub check: bool,
+    /// Alias of `update rollback` (kept for compatibility)
+    #[arg(long, hide = true)]
+    pub rollback: bool,
 }
 
-pub fn handle_update(args: UpdateArgs) -> Result<()> {
+/// Verb surface of `ami update`: the default (no subcommand) installs.
+#[derive(Debug, Clone, Subcommand)]
+pub enum UpdateCommand {
+    /// Only report whether an update is available
+    Check,
+    /// Roll back to the last known-good version
+    Rollback,
+}
+
+pub fn handle_update(mut args: UpdateArgs) -> Result<()> {
+    // Normalize the verb surface: `update check|rollback` subcommands and the
+    // legacy `--check`/`--rollback` flags map onto the same behavior.
+    match args.command.take() {
+        Some(UpdateCommand::Check) => args.check = true,
+        Some(UpdateCommand::Rollback) => args.rollback = true,
+        None => {}
+    }
     // Never treat the running binary's own path as the install target in tests
     // or when an explicit install dir is set (Design Doc 0036 groundworks).
     let install_dir = match std::env::var_os("AMITERRA_INSTALL_DIR") {

@@ -5,10 +5,16 @@
 //! subsystem warning and the public docs link before any change.
 //!
 //! Two layers:
-//! - **Platform prep** — minimal sysctls required for Kubernetes pod networking.
-//!   Applied by `ami init`, always shown in preview, never aggressive.
-//! - **Performance profile** — BBR, backlog, limits, swappiness, etc.
+//! - **Host layer** (`host`) — minimal sysctls required for Kubernetes pod
+//!   networking, applied by `ami init` and re-appliable via
+//!   `ami tune apply --layer host`. Instance-level settings (OS kernel now,
+//!   possibly k3s service settings later).
+//! - **Performance profile** (`performance`) — BBR, backlog, limits, swappiness, etc.
 //!   Explicit `ami tune apply` / `ami tune rollback` / `ami tune status`.
+//!
+//! `ami tune plan/apply/rollback` operate on these layers; without `--layer`
+//! they cover every layer. A baseline is captured when `tune apply` changes a
+//! layer, and `tune rollback` restores exactly that.
 //!
 //! Safety rules:
 //! - Absolute security blacklist is never applied by any tune path.
@@ -38,7 +44,8 @@ pub use profile::{
 pub const STATE_DIR: &str = "/var/lib/amiterra";
 /// Baseline of host values captured before the first `tune apply`.
 pub const BASELINE_PATH: &str = "/var/lib/amiterra/tune-baseline.yaml";
-/// Platform prep sysctl drop-in (installed by `ami init`).
+/// Host-layer sysctl drop-in (installed by `ami init`; filename kept for
+/// on-disk compat with existing hosts).
 pub const PLATFORM_SYSCTL_PATH: &str = "/etc/sysctl.d/98-amiterra-platform.conf";
 /// Performance profile sysctl drop-in (installed by `ami tune apply`).
 pub const TUNE_SYSCTL_PATH: &str = "/etc/sysctl.d/99-amiterra-tune.conf";
@@ -58,6 +65,11 @@ pub struct TuneBaseline {
     pub limits_existed: bool,
     #[serde(default)]
     pub limits_content: Option<String>,
+    /// Whether the host-layer drop-in pre-existed the apply that captured this
+    /// baseline (`Some(true)` = init-owned, keep it on rollback). `None` = not
+    /// recorded (older baselines) — rollback then keeps the file.
+    #[serde(default)]
+    pub host_dropin_existed: Option<bool>,
 }
 
 impl TuneBaseline {
@@ -136,30 +148,42 @@ pub fn reload_sysctl() -> Result<()> {
 
 /// Print which OS subsystems the performance profile will touch, plus the
 /// public docs link (source-of-truth files under `tuning/`).
-pub fn print_tuning_scope_warning() {
+pub fn print_tuning_scope_warning(sel: LayerSel) {
     use crate::tune::profile::TUNING_DOCS_URL;
 
     println!();
-    println!(
-        "  {}",
-        Palette::bold("Host OS subsystems modified by the performance profile:")
-    );
-    println!(
-        "    {} kernel networking — TCP congestion (BBR), BPF JIT, listen queues, ARP/rp_filter/neigh",
-        Palette::yellow(Glyphs::WARN)
-    );
-    println!(
-        "    {} virtual memory    — vm.swappiness (prefer RAM over swap-out)",
-        Palette::yellow(Glyphs::WARN)
-    );
-    println!(
-        "    {} file capacity     — fs.file-max, fs.nr_open, inotify instances/watches",
-        Palette::yellow(Glyphs::WARN)
-    );
-    println!(
-        "    {} process limits    — nofile soft/hard (limits.d)",
-        Palette::yellow(Glyphs::WARN)
-    );
+    if sel.includes_host() {
+        println!(
+            "  {}",
+            Palette::bold("Host layer — instance settings (OS kernel):")
+        );
+        println!(
+            "    {} pod networking  — net.ipv4.ip_forward, net.ipv6.conf.all.forwarding",
+            Palette::yellow(Glyphs::WARN)
+        );
+    }
+    if sel.includes_performance() {
+        println!(
+            "  {}",
+            Palette::bold("Host OS subsystems modified by the performance profile:")
+        );
+        println!(
+            "    {} kernel networking — TCP congestion (BBR), BPF JIT, listen queues, ARP/rp_filter/neigh",
+            Palette::yellow(Glyphs::WARN)
+        );
+        println!(
+            "    {} virtual memory    — vm.swappiness (prefer RAM over swap-out)",
+            Palette::yellow(Glyphs::WARN)
+        );
+        println!(
+            "    {} file capacity     — fs.file-max, fs.nr_open, inotify instances/watches",
+            Palette::yellow(Glyphs::WARN)
+        );
+        println!(
+            "    {} process limits    — nofile soft/hard (limits.d)",
+            Palette::yellow(Glyphs::WARN)
+        );
+    }
     println!(
         "     {}",
         Palette::dim("Not modified: firewall (ufw), panic policy, BPF lockdown, disk schedulers.")
@@ -184,51 +208,98 @@ pub struct PlannedChange {
     pub layer: String,
 }
 
-/// Compute the plan without applying anything.
-pub fn plan() -> Result<Vec<PlannedChange>> {
-    let mut changes = Vec::new();
-    let platform = PlatformPrep;
-    let perf = PerformanceProfile;
+/// Layer name used in plans and JSON for the instance-level (OS/k3s) settings.
+pub const LAYER_HOST: &str = "host";
+/// Layer name used in plans and JSON for the performance profile.
+pub const LAYER_PERFORMANCE: &str = "performance";
 
-    for e in platform.sysctl() {
-        let current = read_sysctl(&e.key).ok();
-        if current.as_deref() != Some(e.value.as_str()) {
-            changes.push(PlannedChange {
-                key: e.key.clone(),
-                current,
-                target: e.value.clone(),
-                layer: "platform".into(),
-            });
+/// Which tuning layers an operation covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerSel {
+    All,
+    Host,
+    Performance,
+}
+
+impl LayerSel {
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "all" => Ok(LayerSel::All),
+            "host" => Ok(LayerSel::Host),
+            "performance" => Ok(LayerSel::Performance),
+            other => bail!("unknown layer '{other}' — use `host` or `performance`"),
         }
     }
 
-    for e in perf.sysctl() {
-        // Never plan blacklisted keys — they must not enter the tune path.
-        if let GuardrailDecision::Rejected(reason) =
-            SecurityGuardrails::validate_parameter(&e.key, &e.value)
-        {
-            bail!(
-                "Tune profile rejected by security guardrail: {} = {} ({})",
-                e.key,
-                e.value,
-                reason
-            );
+    pub fn includes_host(&self) -> bool {
+        matches!(self, LayerSel::All | LayerSel::Host)
+    }
+
+    pub fn includes_performance(&self) -> bool {
+        matches!(self, LayerSel::All | LayerSel::Performance)
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            LayerSel::All => "all layers",
+            LayerSel::Host => LAYER_HOST,
+            LayerSel::Performance => LAYER_PERFORMANCE,
         }
-        let current = read_sysctl(&e.key).ok();
-        if current.as_deref() != Some(e.value.as_str()) {
-            changes.push(PlannedChange {
-                key: e.key.clone(),
-                current,
-                target: e.value.clone(),
-                layer: "performance".into(),
-            });
+    }
+}
+
+/// Compute the plan without applying anything (all layers).
+pub fn plan() -> Result<Vec<PlannedChange>> {
+    plan_for(LayerSel::All)
+}
+
+/// Compute the plan restricted to `sel` (only selected layers are read or validated).
+pub fn plan_for(sel: LayerSel) -> Result<Vec<PlannedChange>> {
+    let mut changes = Vec::new();
+
+    if sel.includes_host() {
+        for e in PlatformPrep.sysctl() {
+            let current = read_sysctl(&e.key).ok();
+            if current.as_deref() != Some(e.value.as_str()) {
+                changes.push(PlannedChange {
+                    key: e.key.clone(),
+                    current,
+                    target: e.value.clone(),
+                    layer: LAYER_HOST.into(),
+                });
+            }
+        }
+    }
+
+    if sel.includes_performance() {
+        for e in PerformanceProfile.sysctl() {
+            // Never plan blacklisted keys — they must not enter the tune path.
+            if let GuardrailDecision::Rejected(reason) =
+                SecurityGuardrails::validate_parameter(&e.key, &e.value)
+            {
+                bail!(
+                    "Tune profile rejected by security guardrail: {} = {} ({})",
+                    e.key,
+                    e.value,
+                    reason
+                );
+            }
+            let current = read_sysctl(&e.key).ok();
+            if current.as_deref() != Some(e.value.as_str()) {
+                changes.push(PlannedChange {
+                    key: e.key.clone(),
+                    current,
+                    target: e.value.clone(),
+                    layer: LAYER_PERFORMANCE.into(),
+                });
+            }
         }
     }
 
     Ok(changes)
 }
 
-/// Apply **platform prep** only (called from `ami init`).
+/// Apply the **host layer** only (called from `ami init`).
 /// Minimal: pod networking routing. No performance, no firewall, no panic policy.
 pub fn apply_platform_prep() -> Result<Vec<PlannedChange>> {
     let platform = PlatformPrep;
@@ -246,7 +317,7 @@ pub fn apply_platform_prep() -> Result<Vec<PlannedChange>> {
                     key: e.key.clone(),
                     current,
                     target: e.value.clone(),
-                    layer: "platform".into(),
+                    layer: LAYER_HOST.into(),
                 })
             }
         })
@@ -258,7 +329,7 @@ pub fn apply_platform_prep() -> Result<Vec<PlannedChange>> {
     // Write the embedded source verbatim (includes pipeline warning header).
     fs::write(PLATFORM_SYSCTL_PATH, platform.raw())
         .with_context(|| format!("Failed to write {}", PLATFORM_SYSCTL_PATH))?;
-    reload_sysctl().context("platform prep written but `sysctl --system` reload failed")?;
+    reload_sysctl().context("host layer written but `sysctl --system` reload failed")?;
 
     // Migrate away from the legacy combined file if present.
     if Path::new(LEGACY_SYSCTL_PATH).exists() {
@@ -321,10 +392,27 @@ fn validate_performance(perf: &PerformanceProfile) -> Result<()> {
     Ok(())
 }
 
-fn capture_baseline(perf: &PerformanceProfile) -> Result<TuneBaseline> {
+/// Capture pre-change host values for the layers this apply actually touches.
+///
+/// Capture is deliberately **not** done for untouched layers: a layer that is
+/// already converged keeps whatever state produced it (e.g. `ami init`), so a
+/// later `tune rollback` cannot claim ownership of it. Idempotent: keys
+/// already in the baseline keep their first-seen original value.
+fn capture_baseline(host: bool, perf: bool) -> Result<TuneBaseline> {
     let mut baseline = TuneBaseline::load(Path::new(BASELINE_PATH)).unwrap_or_default();
 
-    for e in perf.sysctl() {
+    let mut keys: Vec<SysctlEntry> = Vec::new();
+    if host {
+        keys.extend(PlatformPrep.sysctl());
+        // First host capture records whether the drop-in pre-existed (init-owned).
+        if baseline.host_dropin_existed.is_none() {
+            baseline.host_dropin_existed = Some(Path::new(PLATFORM_SYSCTL_PATH).exists());
+        }
+    }
+    if perf {
+        keys.extend(PerformanceProfile.sysctl());
+    }
+    for e in &keys {
         if !baseline.sysctl.contains_key(&e.key)
             && let Ok(val) = read_sysctl(&e.key)
         {
@@ -332,14 +420,16 @@ fn capture_baseline(perf: &PerformanceProfile) -> Result<TuneBaseline> {
         }
     }
 
-    let limits_path = Path::new(TUNE_LIMITS_PATH);
-    if !baseline.limits_content.is_some() {
-        if limits_path.exists() {
-            baseline.limits_existed = true;
-            baseline.limits_content = Some(fs::read_to_string(limits_path)?);
-        } else {
-            baseline.limits_existed = false;
-            baseline.limits_content = None;
+    if perf {
+        let limits_path = Path::new(TUNE_LIMITS_PATH);
+        if !baseline.limits_content.is_some() {
+            if limits_path.exists() {
+                baseline.limits_existed = true;
+                baseline.limits_content = Some(fs::read_to_string(limits_path)?);
+            } else {
+                baseline.limits_existed = false;
+                baseline.limits_content = None;
+            }
         }
     }
 
@@ -347,10 +437,34 @@ fn capture_baseline(perf: &PerformanceProfile) -> Result<TuneBaseline> {
     Ok(baseline)
 }
 
+/// Baseline entries belonging to `sel` (by layer key membership).
+/// `All` restores everything recorded, including keys from older installers.
+fn select_baseline_entries(baseline: &TuneBaseline, sel: LayerSel) -> Vec<(String, String)> {
+    if sel == LayerSel::All {
+        return baseline
+            .sysctl
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+    }
+    let layer_keys = if sel.includes_host() {
+        PlatformPrep.sysctl()
+    } else {
+        PerformanceProfile.sysctl()
+    };
+    let wanted: Vec<String> = layer_keys.into_iter().map(|e| e.key).collect();
+    baseline
+        .sysctl
+        .iter()
+        .filter(|(k, _)| wanted.iter().any(|w| w == *k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 /// Status report for `ami tune status`.
 #[derive(Debug, Serialize)]
 pub struct TuneStatus {
-    pub platform_applied: bool,
+    pub host_applied: bool,
     pub performance_applied: bool,
     pub baseline_present: bool,
     pub performance_changes_vs_baseline: usize,
@@ -358,7 +472,7 @@ pub struct TuneStatus {
 }
 
 pub fn status() -> Result<TuneStatus> {
-    let platform_applied = Path::new(PLATFORM_SYSCTL_PATH).exists();
+    let host_applied = Path::new(PLATFORM_SYSCTL_PATH).exists();
     let performance_applied =
         Path::new(TUNE_SYSCTL_PATH).exists() && Path::new(TUNE_LIMITS_PATH).exists();
     let baseline_present = Path::new(BASELINE_PATH).exists();
@@ -385,6 +499,13 @@ pub fn status() -> Result<TuneStatus> {
         }
     }
 
+    if !host_applied {
+        notes.push(
+            "Host layer is NOT applied (pod networking sysctls missing). \
+             Run `ami init` or `sudo ami tune apply --layer host`."
+                .into(),
+        );
+    }
     if !performance_applied {
         notes.push(
             "Performance profile is NOT applied. Run `ami tune apply` for BBR / limits / swappiness."
@@ -399,7 +520,7 @@ pub fn status() -> Result<TuneStatus> {
     }
 
     Ok(TuneStatus {
-        platform_applied,
+        host_applied,
         performance_applied,
         baseline_present,
         performance_changes_vs_baseline: drift,
@@ -435,37 +556,50 @@ pub fn confirm(prompt: &str, yes: bool) -> Result<bool> {
     Ok(input.trim().eq_ignore_ascii_case("y"))
 }
 
-/// Apply the **performance profile**. Captures baseline first (idempotent).
-pub fn apply(yes: bool, dry_run: bool) -> Result<()> {
-    let perf = PerformanceProfile;
-    validate_performance(&perf)?;
+/// Apply the selected layers (`host` and/or `performance`).
+/// Captures baseline first (idempotent): rollback undoes exactly what apply changed.
+pub fn apply(yes: bool, dry_run: bool, sel: LayerSel) -> Result<()> {
+    if sel.includes_performance() {
+        validate_performance(&PerformanceProfile)?;
+    }
+    if sel.includes_host() {
+        validate_platform_profile(&PlatformPrep)?;
+    }
 
-    let changes = plan()?;
-    let perf_changes: Vec<_> = changes
-        .iter()
-        .filter(|c| c.layer == "performance")
-        .cloned()
-        .collect();
+    let changes = plan_for(sel)?;
+    // A layer is "touched" when it has pending changes or its drop-in is
+    // missing (apply will create it). Only touched layers enter the baseline —
+    // untouched layers keep their prior owner (e.g. `ami init`).
+    let touch_host = sel.includes_host()
+        && (changes.iter().any(|c| c.layer == LAYER_HOST)
+            || !Path::new(PLATFORM_SYSCTL_PATH).exists());
+    let touch_perf = sel.includes_performance()
+        && (changes.iter().any(|c| c.layer == LAYER_PERFORMANCE)
+            || !Path::new(TUNE_SYSCTL_PATH).exists()
+            || !Path::new(TUNE_LIMITS_PATH).exists());
 
     Ui::header(
-        "Amiterra Performance Profile",
-        "Kernel & limits optimization (opt-in, reversible)",
+        "Amiterra Tune Apply",
+        &format!("{} (opt-in, reversible)", sel.label()),
     );
 
-    if perf_changes.is_empty() && Path::new(TUNE_SYSCTL_PATH).exists() {
-        Ui::step_done("Performance profile already applied and consistent", None);
+    let dropins_present = (!sel.includes_host() || Path::new(PLATFORM_SYSCTL_PATH).exists())
+        && (!sel.includes_performance()
+            || (Path::new(TUNE_SYSCTL_PATH).exists() && Path::new(TUNE_LIMITS_PATH).exists()));
+    if changes.is_empty() && dropins_present {
+        Ui::step_done("Tuning already applied and consistent", None);
         return Ok(());
     }
 
-    print_plan(&perf_changes, "performance");
-    print_tuning_scope_warning();
+    print_plan(&changes, sel.label());
+    print_tuning_scope_warning(sel);
 
     if dry_run {
         Ui::step_info("Dry-run", "No host modifications applied.");
         return Ok(());
     }
 
-    if !confirm("Apply performance profile to this host?", yes)? {
+    if !confirm("Apply tuning to this host?", yes)? {
         println!("  Aborted. Host left unchanged.");
         return Ok(());
     }
@@ -476,57 +610,153 @@ pub fn apply(yes: bool, dry_run: bool) -> Result<()> {
     }
 
     let spinner = Ui::spinner("Capturing host baseline...");
-    let baseline = capture_baseline(&perf)?;
+    let baseline = capture_baseline(touch_host, touch_perf)?;
     spinner.success(&format!(
         "Baseline captured ({} sysctl keys)",
         baseline.sysctl.len()
     ));
 
-    let spinner = Ui::spinner("Writing performance profile...");
-    if let Some(parent) = Path::new(TUNE_SYSCTL_PATH).parent() {
-        fs::create_dir_all(parent)?;
+    if sel.includes_host() {
+        let spinner = Ui::spinner("Writing host layer (pod networking sysctl)...");
+        if let Some(parent) = Path::new(PLATFORM_SYSCTL_PATH).parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // Write the embedded source verbatim (includes pipeline warning header).
+        fs::write(PLATFORM_SYSCTL_PATH, PlatformPrep.raw())
+            .with_context(|| format!("Failed to write {}", PLATFORM_SYSCTL_PATH))?;
+        spinner.success("Host layer written");
     }
-    // Write the embedded source verbatim (includes pipeline warning header).
-    fs::write(TUNE_SYSCTL_PATH, perf.raw_sysctl())
-        .with_context(|| format!("Failed to write {}", TUNE_SYSCTL_PATH))?;
 
-    if let Some(parent) = Path::new(TUNE_LIMITS_PATH).parent() {
-        fs::create_dir_all(parent)?;
+    if sel.includes_performance() {
+        let spinner = Ui::spinner("Writing performance profile...");
+        if let Some(parent) = Path::new(TUNE_SYSCTL_PATH).parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // Write the embedded source verbatim (includes pipeline warning header).
+        fs::write(TUNE_SYSCTL_PATH, PerformanceProfile.raw_sysctl())
+            .with_context(|| format!("Failed to write {}", TUNE_SYSCTL_PATH))?;
+
+        if let Some(parent) = Path::new(TUNE_LIMITS_PATH).parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(TUNE_LIMITS_PATH, PerformanceProfile.limits())
+            .with_context(|| format!("Failed to write {}", TUNE_LIMITS_PATH))?;
+        spinner.success("Performance profile written (sysctl + limits)");
     }
-    fs::write(TUNE_LIMITS_PATH, perf.limits())
-        .with_context(|| format!("Failed to write {}", TUNE_LIMITS_PATH))?;
 
     if Path::new(LEGACY_SYSCTL_PATH).exists() {
         let _ = fs::remove_file(LEGACY_SYSCTL_PATH);
     }
 
     if let Err(e) = reload_sysctl() {
-        spinner.fail(&format!(
-            "profile files written but reload failed: {e:#} — values may not be live"
+        Ui::step_warn(&format!(
+            "tuning files written but reload failed: {e:#} — values may not be live"
         ));
         return Err(e.context(
-            "performance profile written but not reloaded; fix sysctl and re-run `ami tune apply`",
+            "tuning written but not reloaded; fix sysctl and re-run `ami tune apply`",
         ));
     }
-    spinner.success("Performance profile applied (sysctl + limits)");
+    Ui::step_done(&format!("Tuning applied ({})", sel.label()), None);
     Ok(())
 }
 
-/// Restore baseline values and remove performance drop-ins.
-pub fn rollback(yes: bool) -> Result<()> {
-    Ui::header(
-        "Amiterra Tune Rollback",
-        "Restoring host values captured before tuning",
-    );
+/// Restore baseline values and remove drop-ins of the selected layers.
+///
+/// Rollback undoes exactly what `tune apply` recorded: a layer without a
+/// captured baseline is left untouched (so `ami init`-owned state survives).
+pub fn rollback(yes: bool, dry_run: bool, sel: LayerSel) -> Result<()> {
+    let baseline = TuneBaseline::load(Path::new(BASELINE_PATH)).unwrap_or_default();
+    let restore = select_baseline_entries(&baseline, sel);
+    let host_restore = sel.includes_host()
+        && PlatformPrep
+            .sysctl()
+            .iter()
+            .any(|e| baseline.sysctl.contains_key(&e.key));
+    // The host drop-in is removed only when tune created it; a pre-existing
+    // (init-owned) drop-in is kept so init state survives the rollback.
+    let host_remove_dropin =
+        host_restore && baseline.host_dropin_existed == Some(false);
+    let perf_files =
+        Path::new(TUNE_SYSCTL_PATH).exists() || Path::new(TUNE_LIMITS_PATH).exists();
+    let perf_owned = sel.includes_performance()
+        && (perf_files
+            || PerformanceProfile
+                .sysctl()
+                .iter()
+                .any(|e| baseline.sysctl.contains_key(&e.key)));
 
-    if !Path::new(BASELINE_PATH).exists()
-        && !Path::new(TUNE_SYSCTL_PATH).exists()
-        && !Path::new(TUNE_LIMITS_PATH).exists()
-    {
+    if restore.is_empty() && !host_restore && !perf_owned {
         Ui::step_done(
-            "Nothing to roll back (performance profile never applied)",
+            "Nothing to roll back (no tune baseline recorded for the selected layers)",
             None,
         );
+        return Ok(());
+    }
+
+    Ui::header(
+        "Amiterra Tune Rollback",
+        &format!("restoring previous values ({})", sel.label()),
+    );
+
+    // Preview first: what will be restored and what will be removed.
+    if restore.is_empty() {
+        println!("  {} No recorded baseline values to restore.", Palette::dim("·"));
+    } else {
+        println!(
+            "  {}",
+            Palette::bold(format!("Values to restore ({}):", sel.label()).as_str())
+        );
+        for (key, val) in &restore {
+            let cur = read_sysctl(key)
+                .ok()
+                .unwrap_or_else(|| Palette::dim("(unset)").to_string());
+            println!(
+                "    {} {}  {} → {}",
+                Palette::cyan(Glyphs::CHEVRON),
+                key,
+                cur,
+                Palette::green(val)
+            );
+        }
+    }
+    if host_remove_dropin {
+        println!(
+            "  {} remove {}",
+            Palette::dim("−"),
+            PLATFORM_SYSCTL_PATH
+        );
+    } else if host_restore {
+        println!(
+            "  {} keep {} (pre-existing, written by `ami init`)",
+            Palette::dim("·"),
+            PLATFORM_SYSCTL_PATH
+        );
+    }
+    if sel.includes_performance() {
+        if Path::new(TUNE_SYSCTL_PATH).exists() {
+            println!("  {} remove {}", Palette::dim("−"), TUNE_SYSCTL_PATH);
+        }
+        if baseline.limits_existed {
+            println!(
+                "  {} restore previous content of {}",
+                Palette::dim("↺"),
+                TUNE_LIMITS_PATH
+            );
+        } else if Path::new(TUNE_LIMITS_PATH).exists() {
+            println!("  {} remove {}", Palette::dim("−"), TUNE_LIMITS_PATH);
+        }
+    }
+    if sel.includes_host() && host_restore {
+        println!(
+            "  {} Host layer: pod-networking sysctls will be reverted — cluster networking \
+             on this node stops until `sudo ami tune apply --layer host`.",
+            Palette::yellow("!")
+        );
+    }
+    println!();
+
+    if dry_run {
+        Ui::step_info("Dry-run", "No host modifications applied.");
         return Ok(());
     }
 
@@ -539,11 +769,10 @@ pub fn rollback(yes: bool) -> Result<()> {
         bail!("Superuser privileges are required for `ami tune rollback`. Re-run with sudo.");
     }
 
-    let baseline = TuneBaseline::load(Path::new(BASELINE_PATH))?;
     let spinner = Ui::spinner("Restoring baseline sysctl values...");
     let mut restored = 0usize;
     let mut failed: Vec<String> = Vec::new();
-    for (key, val) in &baseline.sysctl {
+    for (key, val) in &restore {
         match write_sysctl_live(key, val) {
             Ok(()) => restored += 1,
             Err(e) => failed.push(format!("{key}: {e:#}")),
@@ -563,18 +792,37 @@ pub fn rollback(yes: bool) -> Result<()> {
     }
     spinner.success(&format!("Restored {} sysctl key(s)", restored));
 
-    if Path::new(TUNE_SYSCTL_PATH).exists() {
-        let _ = fs::remove_file(TUNE_SYSCTL_PATH);
-        Ui::step_done(&format!("Removed {}", TUNE_SYSCTL_PATH), None);
+    if host_remove_dropin && Path::new(PLATFORM_SYSCTL_PATH).exists() {
+        let _ = fs::remove_file(PLATFORM_SYSCTL_PATH);
+        Ui::step_done(&format!("Removed {}", PLATFORM_SYSCTL_PATH), None);
+    } else if host_restore {
+        Ui::step_done(
+            &format!("Kept {} (pre-existing)", PLATFORM_SYSCTL_PATH),
+            None,
+        );
     }
 
-    if Path::new(TUNE_LIMITS_PATH).exists() {
-        let _ = fs::remove_file(TUNE_LIMITS_PATH);
-        Ui::step_done(&format!("Removed {}", TUNE_LIMITS_PATH), None);
+    if sel.includes_performance() {
+        if Path::new(TUNE_SYSCTL_PATH).exists() {
+            let _ = fs::remove_file(TUNE_SYSCTL_PATH);
+            Ui::step_done(&format!("Removed {}", TUNE_SYSCTL_PATH), None);
+        }
+        // A limits drop-in that pre-existed our apply is restored verbatim;
+        // ours is removed.
+        if baseline.limits_existed {
+            if let Some(content) = &baseline.limits_content {
+                fs::write(TUNE_LIMITS_PATH, content)
+                    .with_context(|| format!("Failed to restore {}", TUNE_LIMITS_PATH))?;
+                Ui::step_done(&format!("Restored previous {}", TUNE_LIMITS_PATH), None);
+            }
+        } else if Path::new(TUNE_LIMITS_PATH).exists() {
+            let _ = fs::remove_file(TUNE_LIMITS_PATH);
+            Ui::step_done(&format!("Removed {}", TUNE_LIMITS_PATH), None);
+        }
     }
 
     reload_sysctl().context("baseline restored but `sysctl --system` reload failed")?;
-    Ui::step_done("Performance profile rolled back", None);
+    Ui::step_done(&format!("Tuning rolled back ({})", sel.label()), None);
     Ok(())
 }
 
@@ -653,6 +901,40 @@ mod tests {
     }
 
     #[test]
+    fn layer_sel_parses_names_and_rejects_garbage() {
+        assert_eq!(LayerSel::parse("host").unwrap(), LayerSel::Host);
+        assert_eq!(LayerSel::parse("performance").unwrap(), LayerSel::Performance);
+        assert_eq!(LayerSel::parse("all").unwrap(), LayerSel::All);
+        assert!(LayerSel::parse("platform").is_err(), "legacy word is not a layer");
+        assert!(LayerSel::parse("banana").is_err());
+    }
+
+    #[test]
+    fn select_baseline_entries_filters_by_layer() {
+        let mut baseline = TuneBaseline::default();
+        baseline
+            .sysctl
+            .insert("net.ipv4.ip_forward".into(), "0".into());
+        baseline
+            .sysctl
+            .insert("net.core.somaxconn".into(), "128".into());
+        baseline
+            .sysctl
+            .insert("some.legacy.key".into(), "1".into());
+
+        let host = select_baseline_entries(&baseline, LayerSel::Host);
+        assert_eq!(host.len(), 1);
+        assert_eq!(host[0].0, "net.ipv4.ip_forward");
+
+        let perf = select_baseline_entries(&baseline, LayerSel::Performance);
+        assert_eq!(perf.len(), 1);
+        assert_eq!(perf[0].0, "net.core.somaxconn");
+
+        let all = select_baseline_entries(&baseline, LayerSel::All);
+        assert_eq!(all.len(), 3, "full rollback restores every recorded key");
+    }
+
+    #[test]
     fn test_performance_excludes_policy_and_blacklist() {
         let perf = PerformanceProfile;
         let keys: Vec<String> = perf.sysctl().into_iter().map(|e| e.key).collect();
@@ -682,6 +964,19 @@ mod tests {
         assert_eq!(
             loaded.sysctl.get("vm.swappiness").map(String::as_str),
             Some("60")
+        );
+    }
+
+    #[test]
+    fn baseline_loads_without_host_dropin_field() {
+        // Baselines written by older binaries must still parse; the ownership
+        // flag then reads as None and rollback keeps the host drop-in.
+        let old = "sysctl:\n  net.core.somaxconn: \"128\"\nlimits_existed: false\n";
+        let b: TuneBaseline = serde_yaml::from_str(old).unwrap();
+        assert!(b.host_dropin_existed.is_none());
+        assert_eq!(
+            b.sysctl.get("net.core.somaxconn").map(String::as_str),
+            Some("128")
         );
     }
 
@@ -771,14 +1066,14 @@ mod tests {
     #[test]
     fn test_status_serializes() {
         let st = TuneStatus {
-            platform_applied: false,
+            host_applied: false,
             performance_applied: false,
             baseline_present: false,
             performance_changes_vs_baseline: 0,
             notes: vec!["n".into()],
         };
         let json = serde_json::to_string(&st).unwrap();
-        assert!(json.contains("platform_applied"));
+        assert!(json.contains("host_applied"));
         assert!(json.contains("performance_applied"));
     }
 

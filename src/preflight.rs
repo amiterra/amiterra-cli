@@ -358,6 +358,8 @@ pub fn print_preflight_report(report: &PreflightReport) {
             print_missing_engine_recommendations("ami init");
         }
     }
+
+    Ui::next_steps("Storage sizing & disk plan:", &["$ ami storage plan"]);
 }
 
 pub fn is_root() -> bool {

@@ -8,6 +8,13 @@ use crate::providers::resolve_backend;
 use crate::ui::{Glyphs, Palette, Ui};
 
 pub async fn handle_init(args: InitArgs) -> Result<()> {
+    // Join-signals on `init` are a released compat shortcut of `ami join`.
+    if args.server_url.is_some() || args.token.is_some() {
+        eprintln!(
+            "note: attaching to an existing cluster is canonical via `ami join` \
+             (this `ami init` form is a compat shortcut)"
+        );
+    }
     // Target resolution — one unified flow, no mode flags:
     // 1. Join-signals (--role / --server-url / --token) always mean a production
     //    server node.
@@ -302,6 +309,20 @@ pub async fn handle_uninstall(args: UninstallArgs) -> Result<()> {
         "Uninstall Amiterra",
         "Restoring system state and removing components",
     );
+
+    if args.dry_run {
+        Ui::step_info("Dry-run", "Planned actions (nothing will be changed):");
+        println!("  1. stop clusters and Amiterra services on this host");
+        println!("  2. restore host state captured before install");
+        println!("  3. remove Amiterra components");
+        if args.purge {
+            println!("  4. purge data directories and logs");
+        } else {
+            println!("  4. keep data directories and logs (add --purge to remove)");
+        }
+        println!();
+        return Ok(());
+    }
 
     if !args.yes {
         print!(

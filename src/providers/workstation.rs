@@ -129,7 +129,7 @@ impl EnvironmentBackend for WorkstationBackend {
             Palette::green("enforced (no host sysctl)")
         );
         println!(
-            "    {} Platform prep / Cilium host  {}",
+            "    {} Host layer / Cilium host  {}",
             Glyphs::BULLET,
             Palette::yellow("skipped in sandbox")
         );

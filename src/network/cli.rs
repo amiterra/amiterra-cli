@@ -1,4 +1,4 @@
-//! CLI surface: `ami network status | refresh` (Task 0008).
+//! CLI surface: `ami network status | apply` (Task 0008).
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
@@ -24,7 +24,8 @@ pub enum NetworkCommand {
         json: bool,
     },
     /// Reconcile drifted addresses: explicit steps, fail-closed gates
-    Refresh {
+    #[command(name = "apply", visible_alias = "refresh")]
+    Apply {
         /// Skip interactive confirmations (safe steps only)
         #[arg(short = 'y', long)]
         yes: bool,
@@ -69,7 +70,7 @@ pub async fn handle_network(args: NetworkArgs) -> Result<()> {
         .unwrap_or(NetworkCommand::Status { json: false })
     {
         NetworkCommand::Status { json } => status(json).await,
-        NetworkCommand::Refresh {
+        NetworkCommand::Apply {
             yes,
             renew_certs,
             re_consent_trust,

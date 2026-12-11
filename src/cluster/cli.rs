@@ -21,7 +21,8 @@ pub enum ClusterCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Toggle DEBUG output without restarting the service
+    /// Toggle DEBUG output without restarting the service (alias of `ami agent debug`)
+    #[command(hide = true)]
     Agent {
         #[command(subcommand)]
         command: AgentCommand,
@@ -159,18 +160,23 @@ pub fn handle(cmd: ClusterCommand) -> Result<()> {
             }
             Ok(())
         }
-        ClusterCommand::Agent { command } => match command {
-            AgentCommand::Debug { mode } => {
-                let on = match mode.as_str() {
-                    "on" | "true" | "1" => true,
-                    "off" | "false" | "0" => false,
-                    other => bail!("usage: ami agent debug on|off (got {other})"),
-                };
-                set_debug(on)?;
-                println!("channel DEBUG {}", if on { "enabled" } else { "disabled" });
-                Ok(())
-            }
-        },
+        ClusterCommand::Agent { command } => handle_agent(command),
+    }
+}
+
+/// `ami agent debug on|off` — canonical DEBUG toggle surface (Design 0038 §7.2).
+pub fn handle_agent(command: AgentCommand) -> Result<()> {
+    match command {
+        AgentCommand::Debug { mode } => {
+            let on = match mode.as_str() {
+                "on" | "true" | "1" => true,
+                "off" | "false" | "0" => false,
+                other => bail!("usage: ami agent debug on|off (got {other})"),
+            };
+            set_debug(on)?;
+            println!("channel DEBUG {}", if on { "enabled" } else { "disabled" });
+            Ok(())
+        }
     }
 }
 

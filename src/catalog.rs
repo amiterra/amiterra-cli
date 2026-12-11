@@ -416,12 +416,15 @@ pub enum CatalogCommand {
     },
     /// List passports available in the local cache
     List {
+        /// Machine-readable JSON report
         #[arg(long)]
         json: bool,
     },
     /// Search the local cache by id / name / category
     Search {
+        /// Id, name, or category to search for
         term: String,
+        /// Machine-readable JSON report
         #[arg(long)]
         json: bool,
     },

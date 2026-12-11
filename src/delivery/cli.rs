@@ -55,6 +55,8 @@ pub enum TopologyCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Deliver the topology through the signed intent channel (same as top-level `ami apply`)
+    Apply(ApplyArgs),
 }
 
 /// `ami apply …`
@@ -69,6 +71,9 @@ pub struct ApplyArgs {
     /// Skip the interactive confirmation (tree_hash is still verified)
     #[arg(short = 'y', long)]
     pub yes: bool,
+    /// Validate and show the bundle without sending it to the agent
+    #[arg(long)]
+    pub dry_run: bool,
     /// Agent channel socket (default: /var/lib/amiterra/gitops/intent.sock)
     #[arg(long)]
     pub socket: Option<PathBuf>,
@@ -102,7 +107,7 @@ pub fn load_catalog(dir: &Path) -> Result<Catalog> {
         dir.to_path_buf()
     };
     let mut index = PassportIndex::new();
-    let mut slots = std::collections::BTreeMap::new();
+    let mut slots: std::collections::BTreeMap<String, PassportSlots> = std::collections::BTreeMap::new();
     let mut files: Vec<PathBuf> = walkdir_files(&root);
     files.sort();
     for path in files {
@@ -115,9 +120,27 @@ pub fn load_catalog(dir: &Path) -> Result<Catalog> {
         index
             .insert_document(&raw)
             .map_err(|e| anyhow!("{}: {e}", path.display()))?;
-        let slot = amispec_schema::parse_passport_slots(&raw)
+        let mut slot = amispec_schema::parse_passport_slots(&raw)
             .map_err(|e| anyhow!("{}: {e}", path.display()))?;
-        slots.insert(slot.id.clone(), slot);
+        match slots.get_mut(&slot.id) {
+            Some(existing) => {
+                // Multi-rev passport (`rev<N>.yaml`, GR-CAT-001): every rev
+                // keeps its effective version for GR-VER-001 pin checks; the
+                // newest revision carries the slot contract.
+                for (r, v) in &slot.rev_versions {
+                    existing.rev_versions.entry(*r).or_insert_with(|| v.clone());
+                }
+                if slot.rev >= existing.rev {
+                    for (r, v) in &existing.rev_versions {
+                        slot.rev_versions.entry(*r).or_insert_with(|| v.clone());
+                    }
+                    *existing = slot;
+                }
+            }
+            None => {
+                slots.insert(slot.id.clone(), slot);
+            }
+        }
     }
     if index.is_empty() {
         bail!("catalog {} contains no passports", dir.display());
@@ -289,6 +312,7 @@ pub fn handle_topology(args: TopologyArgs) -> Result<()> {
             }
             Ok(())
         }
+        TopologyCommand::Apply(apply_args) => handle_apply(apply_args),
     }
 }
 
@@ -340,6 +364,11 @@ pub fn handle_apply(args: ApplyArgs) -> Result<()> {
     println!("schema_hash: {}", bundle.schema_hash);
     println!("cluster:     {cluster_id}");
     println!("catalog:     {} pin(s)", bundle.catalog.len());
+
+    if args.dry_run {
+        crate::ui::Ui::step_info("Dry-run", "Validated and bundled — nothing sent to the agent.");
+        return Ok(());
+    }
 
     if !args.yes && !crate::tune::confirm("Apply this bundle through the agent?", false)? {
         bail!("aborted");
@@ -570,5 +599,45 @@ mod tests {
         std::fs::create_dir_all(&cat_dir).unwrap();
         std::fs::write(cat_dir.join("bad.yaml"), "kind: Nope\n").unwrap();
         assert!(load_catalog(&cat_dir).is_err());
+    }
+
+    #[test]
+    fn load_catalog_merges_multi_rev_versions() {
+        let w = test_world();
+        let cat_dir = w.dir.path().join("catalog");
+        std::fs::create_dir_all(&cat_dir).unwrap();
+        let rev_doc = |rev: u32, version: &str| {
+            format!(
+                "apiVersion: catalog.amispec.io/v1\nkind: ComponentPassport\n\
+                 metadata: {{ id: pg, publisher: test-org, title: PG, description: Fixture, \
+                 version: \"{version}\", passportRev: {rev}, category: database, archetype: stateful-service }}\n\
+                 workload:\n  engine: k8s-statefulset\n  priorityClass: stateful-db\n  container:\n\
+                 \x20   image: docker.io/library/postgres:{version}-alpine\n\
+                 \x20   imageDigest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'\n\
+                 interfaces:\n  egressDefaultMode: graph-only\n  endpoints: []\n  provides: []\n  requires: {{}}\n"
+            )
+        };
+        std::fs::write(cat_dir.join("rev1.yaml"), rev_doc(1, "17.11")).unwrap();
+        std::fs::write(cat_dir.join("rev2.yaml"), rev_doc(2, "18.6")).unwrap();
+
+        let cat = load_catalog(&cat_dir).unwrap();
+        let slots = &cat.slots["test-org/pg"];
+        // The newest revision carries the slot contract…
+        assert_eq!(slots.rev, 2);
+        assert_eq!(slots.version.as_deref(), Some("18.6"));
+        // …but every revision keeps its effective version for GR-VER-001 pins.
+        assert_eq!(slots.rev_versions.get(&1).map(String::as_str), Some("17.11"));
+        assert_eq!(slots.rev_versions.get(&2).map(String::as_str), Some("18.6"));
+        // Pin content resolves to the pinned revision byte-for-byte.
+        assert!(cat
+            .index
+            .raw_of_rev("test-org/pg", 1)
+            .unwrap()
+            .contains("17.11-alpine"));
+        assert!(cat
+            .index
+            .raw_of_rev("test-org/pg", 2)
+            .unwrap()
+            .contains("18.6-alpine"));
     }
 }

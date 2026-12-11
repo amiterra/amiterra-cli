@@ -223,7 +223,7 @@ impl TerminalWizard {
                 "Using verified defaults (non-interactive session)",
             );
             let mut config =
-                Self::build_default_config(report, role, args, args.server_url.as_deref());
+                Self::build_default_config(report, role, args, args.server_url.as_deref())?;
             let req = FeatureRequest {
                 all_features: args.all_features,
                 storage_disk: args.storage_disk.clone(),
@@ -302,7 +302,8 @@ impl TerminalWizard {
             }
         }
 
-        let mut config = Self::build_default_config(report, role, args, server_url.as_deref());
+        let mut config =
+            Self::build_default_config(report, role, args, server_url.as_deref())?;
         config.server_url = server_url;
         config.cluster_token = cluster_token;
 
@@ -357,7 +358,20 @@ impl TerminalWizard {
         role: NodeRole,
         args: &InitArgs,
         server_url: Option<&str>,
-    ) -> ClusterNodeConfig {
+    ) -> Result<ClusterNodeConfig> {
+        // Cluster-scoped flags belong to cluster creation only. Silently
+        // ignoring them on a join role hides operator mistakes — refuse instead.
+        if role != NodeRole::ControlPlaneInit
+            && (args.pod_cidr.is_some() || args.service_cidr.is_some())
+        {
+            bail!(
+                "--pod-cidr/--service-cidr are cluster-scoped and apply only to \
+                 `--role control-plane-init` (creating a new cluster). On a `{}` node the \
+                 cluster CIDRs already exist — drop the flags (use `ami join` to attach).",
+                role.as_str()
+            );
+        }
+
         // Smart kernel route matching: if joining an existing cluster and node_ip was not explicitly provided,
         // use 'ip route get <server_ip>' to select the exact local interface and IP communicating with the control plane.
         let mut auto_node_ip = None;
@@ -410,7 +424,7 @@ impl TerminalWizard {
             tls_sans.push(ext.clone());
         }
 
-        ClusterNodeConfig {
+        Ok(ClusterNodeConfig {
             role,
             node_ip,
             node_external_ip,
@@ -424,7 +438,7 @@ impl TerminalWizard {
             isolate_control_plane: args.isolate_control_plane,
             apply_performance_tuning: args.tune_apply,
             gitops_bootstrap: args.gitops_bootstrap,
-        }
+        })
     }
 
     fn render_discovery_card(report: &DiscoveryReport) {
@@ -710,7 +724,7 @@ impl TerminalWizard {
 
         println!("\n  ── Performance Tuning (optional) ───────────────────────────");
         // Subsystem warning + source-of-truth docs (same contract as `ami tune apply`).
-        crate::tune::print_tuning_scope_warning();
+        crate::tune::print_tuning_scope_warning(crate::tune::LayerSel::Performance);
         println!(
             "     {} Skip — safe default, no host tuning",
             Palette::bold("[1]")
@@ -741,12 +755,9 @@ impl TerminalWizard {
                     return Ok(true);
                 }
                 TuningChoice::Preview => {
-                    let changes = crate::tune::plan().unwrap_or_default();
-                    let perf: Vec<_> = changes
-                        .into_iter()
-                        .filter(|c| c.layer == "performance")
-                        .collect();
-                    crate::tune::print_plan(&perf, "performance");
+                    let perf = crate::tune::plan_for(crate::tune::LayerSel::Performance)
+                        .unwrap_or_default();
+                    crate::tune::print_plan(&perf, crate::tune::LAYER_PERFORMANCE);
                     println!(
                         "  (Parameter sources: {TUNING_DOCS_URL} — re-run `ami tune apply` when ready.)"
                     );
@@ -932,7 +943,8 @@ mod tests {
         };
 
         let cfg =
-            TerminalWizard::build_default_config(&report, NodeRole::ControlPlaneInit, &args, None);
+            TerminalWizard::build_default_config(&report, NodeRole::ControlPlaneInit, &args, None)
+                .unwrap();
         assert_eq!(cfg.role, NodeRole::ControlPlaneInit);
         assert_eq!(cfg.node_ip, "95.217.142.10");
         assert_eq!(cfg.node_external_ip, Some("95.217.142.10".to_string()));
@@ -963,7 +975,8 @@ mod tests {
             ..Default::default()
         };
         let cfg =
-            TerminalWizard::build_default_config(&report, NodeRole::ControlPlaneInit, &args, None);
+            TerminalWizard::build_default_config(&report, NodeRole::ControlPlaneInit, &args, None)
+                .unwrap();
         assert_eq!(
             cfg.node_external_ip, None,
             "NAT egress is not a node address"
@@ -998,7 +1011,8 @@ mod tests {
             ..Default::default()
         };
         let cfg =
-            TerminalWizard::build_default_config(&report, NodeRole::ControlPlaneInit, &args, None);
+            TerminalWizard::build_default_config(&report, NodeRole::ControlPlaneInit, &args, None)
+                .unwrap();
         assert_eq!(
             cfg.node_external_ip,
             Some("198.51.100.1".to_string()),
@@ -1126,5 +1140,70 @@ mod tests {
         assert_eq!(NodeRole::parse("foo"), None);
         assert_eq!(NodeRole::parse("4"), None);
         assert_eq!(NodeRole::parse(""), None);
+    }
+
+    #[test]
+    fn join_roles_reject_cluster_scoped_cidr_flags() {
+        let report = DiscoveryReport {
+            hostname: "vps-01".to_string(),
+            interfaces: vec![],
+            topology: HostTopology::SinglePublicIp {
+                interface: "eth0".to_string(),
+                public_ip: "95.217.142.10".to_string(),
+            },
+            public_probed_ip: None,
+            pod_cidr: "10.42.0.0/16".to_string(),
+            service_cidr: "10.43.0.0/16".to_string(),
+            cidr_collision_prevented: false,
+            tls_sans: vec![],
+        };
+
+        for role in [NodeRole::Worker, NodeRole::ControlPlane] {
+            for flag_args in [
+                InitArgs {
+                    yes: true,
+                    pod_cidr: Some("10.99.0.0/16".into()),
+                    ..Default::default()
+                },
+                InitArgs {
+                    yes: true,
+                    service_cidr: Some("10.98.0.0/16".into()),
+                    ..Default::default()
+                },
+            ] {
+                let err =
+                    TerminalWizard::build_default_config(&report, role, &flag_args, None).unwrap_err();
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("--role control-plane-init"),
+                    "must name the only valid role: {msg}"
+                );
+            }
+            // No cluster-scoped flags → still fine (join roles remain valid).
+            let ok = TerminalWizard::build_default_config(
+                &report,
+                role,
+                &InitArgs {
+                    yes: true,
+                    ..Default::default()
+                },
+                None,
+            );
+            assert!(ok.is_ok());
+        }
+
+        // Cluster creation keeps the overrides.
+        let cfg = TerminalWizard::build_default_config(
+            &report,
+            NodeRole::ControlPlaneInit,
+            &InitArgs {
+                yes: true,
+                pod_cidr: Some("10.99.0.0/16".into()),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(cfg.pod_cidr, "10.99.0.0/16");
     }
 }

@@ -175,7 +175,7 @@ impl EnvironmentBackend for LinuxServerBackend {
                     return Ok(());
                 }
 
-                // Ensure platform prep and amiterra daemon are running
+                // Ensure host layer and amiterra daemon are running
                 crate::tune::apply_platform_prep()?;
                 install_systemd_unit()?;
 
@@ -389,7 +389,7 @@ impl EnvironmentBackend for LinuxServerBackend {
                 crate::ui::Palette::bold("Planned Host Modifications:")
             );
             println!(
-                "    {} 1. Platform prep (opt-out of perf tuning): {}",
+                "    {} 1. Host layer (pod networking sysctl): {}",
                 crate::ui::Palette::cyan("›"),
                 crate::ui::Palette::dim(
                     "/etc/sysctl.d/98-amiterra-platform.conf (ip_forward only)"
@@ -461,11 +461,11 @@ impl EnvironmentBackend for LinuxServerBackend {
             return Ok(());
         }
 
-        // 4. Platform prep only (pod networking). Performance tuning is opt-in via `ami tune`.
-        let s1 = Ui::spinner("Applying platform prep (pod networking sysctl)...");
+        // 4. Host layer only (pod networking). Performance tuning is opt-in via `ami tune`.
+        let s1 = Ui::spinner("Applying host layer (pod networking sysctl)...");
         let platform_changes = crate::tune::apply_platform_prep()?;
         s1.success(&format!(
-            "Platform prep applied ({} networking key(s))",
+            "Host layer applied ({} networking key(s))",
             platform_changes.len().max(2)
         ));
 
@@ -630,7 +630,7 @@ impl EnvironmentBackend for LinuxServerBackend {
         if tune_apply {
             // `tune::apply` owns its UI (header/plan/report) — no outer spinner
             // and no repeated success line; the inner report is the step output.
-            if let Err(e) = crate::tune::apply(true, false) {
+            if let Err(e) = crate::tune::apply(true, false, crate::tune::LayerSel::Performance) {
                 Ui::step_warn(&format!("Performance profile failed: {e:#}"));
                 Ui::step_warn("Cluster is up; tune later with `sudo ami tune apply`");
             }
@@ -893,8 +893,8 @@ impl EnvironmentBackend for LinuxServerBackend {
                 label: "Performance Profile".to_string(),
                 value: if t.performance_applied {
                     "● applied (BBR, limits, swappiness)".to_string()
-                } else if t.platform_applied {
-                    "◐ platform prep only (run `sudo ami tune apply`)".to_string()
+                } else if t.host_applied {
+                    "◐ host layer only (run `sudo ami tune apply`)".to_string()
                 } else {
                     "○ not applied (run `sudo ami tune apply`)".to_string()
                 },
@@ -1065,8 +1065,8 @@ impl EnvironmentBackend for LinuxServerBackend {
             Ui::step_done(&format!("Removed {desc}"), None);
         }
 
-        // Restore tuned host state (performance profile + platform prep + legacy).
-        if let Err(e) = crate::tune::rollback(true) {
+        // Restore tuned host state (performance profile + host layer + legacy).
+        if let Err(e) = crate::tune::rollback(true, false, crate::tune::LayerSel::All) {
             Ui::step_warn(&format!("tune rollback during uninstall failed: {e:#}"));
         }
         let mut removed_any = false;

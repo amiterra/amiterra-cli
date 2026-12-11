@@ -83,7 +83,11 @@ async fn async_main() -> anyhow::Result<()> {
             installer::handle_init(args).await?;
         }
         Some(Commands::Join(args)) => {
-            installer::handle_join(args).await?;
+            if let Some(role) = args.print.as_deref() {
+                join_command::handle(Some(role), args.json)?;
+            } else {
+                installer::handle_join(args).await?;
+            }
         }
         Some(Commands::Up(args)) => {
             installer::handle_up(args).await?;
@@ -96,6 +100,7 @@ async fn async_main() -> anyhow::Result<()> {
         }
         Some(Commands::Doctor(args)) => {
             if args.storage {
+                eprintln!("note: `ami doctor --storage` is deprecated — use `ami storage plan`");
                 storage::cli::handle_storage(storage::cli::StorageArgs {
                     command: Some(storage::cli::StorageCommand::Plan {
                         json: args.json,
@@ -123,7 +128,7 @@ async fn async_main() -> anyhow::Result<()> {
         Some(Commands::Contracts(args)) => {
             contracts::print_registry(args.json, args.section.as_deref())?;
         }
-        Some(Commands::Versions(args)) => {
+        Some(Commands::Version(args)) => {
             contracts::print_versions(args.json)?;
         }
         Some(Commands::PocReport(args)) => {
@@ -149,6 +154,9 @@ async fn async_main() -> anyhow::Result<()> {
         }
         Some(Commands::Cluster { command }) => {
             cluster::cli::handle(command)?;
+        }
+        Some(Commands::Agent { command }) => {
+            cluster::cli::handle_agent(command)?;
         }
         Some(Commands::Uninstall(args)) => {
             installer::handle_uninstall(args).await?;

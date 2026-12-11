@@ -3,7 +3,9 @@
 use anyhow::Result;
 use clap::{Args, Subcommand};
 
-use super::{apply, apply_platform_prep, plan, print_plan, rollback, status};
+use super::{
+    LayerSel, apply, plan_for, print_plan, print_tuning_scope_warning, rollback, status,
+};
 
 #[derive(Args, Debug, Clone, Default)]
 pub struct TuneArgs {
@@ -13,10 +15,20 @@ pub struct TuneArgs {
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum TuneCommand {
-    /// Preview the performance profile without changing the host
-    Plan,
-    /// Apply the performance profile (baseline + sysctl + limits)
+    /// Preview the planned tuning without changing the host
+    Plan {
+        /// Layer to cover: host | performance (default: all layers)
+        #[arg(long, value_name = "LAYER")]
+        layer: Option<String>,
+        /// Machine-readable JSON report
+        #[arg(long)]
+        json: bool,
+    },
+    /// Apply the selected tuning layers (baseline + sysctl + limits)
     Apply {
+        /// Layer to cover: host | performance (default: all layers)
+        #[arg(long, value_name = "LAYER")]
+        layer: Option<String>,
         /// Skip interactive confirmation
         #[arg(short = 'y', long)]
         yes: bool,
@@ -26,17 +38,24 @@ pub enum TuneCommand {
     },
     /// Restore host values captured before `tune apply`
     Rollback {
+        /// Layer to cover: host | performance (default: all layers)
+        #[arg(long, value_name = "LAYER")]
+        layer: Option<String>,
         /// Skip interactive confirmation
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Show what would be restored without touching the host
+        #[arg(long)]
+        dry_run: bool,
     },
-    /// Show whether platform prep / performance profile are applied
+    /// Show whether the host layer / performance profile are applied
     Status {
         /// Machine-readable JSON report
         #[arg(long)]
         json: bool,
     },
-    /// Apply minimal platform prep only (same as init; useful to repair)
+    /// Apply the host layer only (compat alias of `ami tune apply --layer host`)
+    #[command(hide = true)]
     Platform {
         /// Skip interactive confirmation
         #[arg(short = 'y', long)]
@@ -44,20 +63,29 @@ pub enum TuneCommand {
     },
 }
 
+fn parse_sel(layer: Option<String>) -> Result<LayerSel> {
+    match layer {
+        None => Ok(LayerSel::All),
+        Some(raw) => LayerSel::parse(&raw),
+    }
+}
+
 pub fn handle_tune(args: TuneArgs) -> Result<()> {
     match args.command.unwrap_or(TuneCommand::Status { json: false }) {
-        TuneCommand::Plan => {
-            let changes = plan()?;
-            let perf: Vec<_> = changes
-                .into_iter()
-                .filter(|c| c.layer == "performance")
-                .collect();
-            print_plan(&perf, "performance");
-            crate::tune::print_tuning_scope_warning();
+        TuneCommand::Plan { layer, json } => {
+            let sel = parse_sel(layer)?;
+            let changes = plan_for(sel)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&changes)?);
+                return Ok(());
+            }
+            print_plan(&changes, sel.label());
+            print_tuning_scope_warning(sel);
             Ok(())
         }
-        TuneCommand::Apply { yes, dry_run } => {
-            apply(yes, dry_run)?;
+        TuneCommand::Apply { layer, yes, dry_run } => {
+            let sel = parse_sel(layer)?;
+            apply(yes, dry_run, sel)?;
             // Verify hints belong to the standalone command; `ami init` runs
             // apply() internally and prints its own final next steps.
             if !dry_run {
@@ -68,7 +96,11 @@ pub fn handle_tune(args: TuneArgs) -> Result<()> {
             }
             Ok(())
         }
-        TuneCommand::Rollback { yes } => rollback(yes),
+        TuneCommand::Rollback {
+            layer,
+            yes,
+            dry_run,
+        } => rollback(yes, dry_run, parse_sel(layer)?),
         TuneCommand::Status { json } => {
             let st = status()?;
             if json {
@@ -76,8 +108,8 @@ pub fn handle_tune(args: TuneArgs) -> Result<()> {
             } else {
                 crate::ui::Ui::header("Amiterra Tune Status", "Host tuning layers");
                 println!(
-                    "  Platform prep (init)     : {}",
-                    if st.platform_applied {
+                    "  Host layer (init)        : {}",
+                    if st.host_applied {
                         "● applied"
                     } else {
                         "○ not applied"
@@ -106,49 +138,7 @@ pub fn handle_tune(args: TuneArgs) -> Result<()> {
             }
             Ok(())
         }
-        TuneCommand::Platform { yes } => {
-            let changes = {
-                // Show what platform prep would change.
-                let mut out = Vec::new();
-                for e in crate::tune::PlatformPrep.sysctl() {
-                    let cur = crate::tune::read_sysctl(&e.key).ok();
-                    if cur.as_deref() != Some(e.value.as_str()) {
-                        out.push(crate::tune::PlannedChange {
-                            key: e.key.clone(),
-                            current: cur,
-                            target: e.value.clone(),
-                            layer: "platform".into(),
-                        });
-                    }
-                }
-                out
-            };
-            print_plan(&changes, "platform");
-            if changes.is_empty() {
-                crate::ui::Ui::step_done("Platform prep already applied", None);
-                return Ok(());
-            }
-            if !yes {
-                // Non-interactive without --yes is refused inside confirm()
-                // (same invariant as `ami tune apply`).
-                match crate::tune::confirm("Apply platform prep?", false) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        println!("  Aborted.");
-                        return Ok(());
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            if !crate::preflight::is_root() {
-                anyhow::bail!("Superuser privileges required. Re-run with sudo.");
-            }
-            let applied = apply_platform_prep()?;
-            crate::ui::Ui::step_done(
-                &format!("Platform prep applied ({} change(s))", applied.len()),
-                None,
-            );
-            Ok(())
-        }
+        // Hidden compat alias of `ami tune apply --layer host` (released verb).
+        TuneCommand::Platform { yes } => apply(yes, false, LayerSel::Host),
     }
 }
