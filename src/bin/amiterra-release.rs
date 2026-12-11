@@ -339,6 +339,8 @@ fn write_manifest(dir: &Path, version: &str, channel: &str, prev: Option<&str>) 
         files,
         prev_version: prev.map(str::to_string),
         yanked: false,
+        expires_at_utc: None,
+        sequence: None,
     };
     let path = dir.join("release-manifest.json");
     std::fs::write(&path, serde_json::to_vec_pretty(&manifest)?)?;
