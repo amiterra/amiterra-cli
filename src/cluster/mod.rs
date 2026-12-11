@@ -8,6 +8,10 @@
 //! Business logic is transport-agnostic: Zenoh is an implementation behind
 //! [`transport::ChannelTransport`], not a dependency of these modules.
 
+/// Agent channel endpoint port on the collector (Zenoh TLS link, 0038 §1.1).
+pub const CHANNEL_PORT: u16 = 7447;
+
+pub mod bootstrap;
 pub mod cli;
 pub mod codec;
 pub mod collector;
@@ -16,6 +20,8 @@ pub mod envelope;
 pub mod guard;
 pub mod identity;
 pub mod membership;
+pub mod pki;
+pub mod tls;
 pub mod transport;
 pub mod runtime;
 pub mod worker;

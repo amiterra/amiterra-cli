@@ -2,6 +2,7 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::delivery::cli::{ApplyArgs, TopologyArgs};
 use crate::gitops::cli::GitopsArgs;
+use crate::secret::SecretString;
 use crate::storage::cli::StorageArgs;
 use crate::tune::cli::TuneArgs;
 
@@ -134,7 +135,12 @@ pub struct InitArgs {
 
     /// Cluster join token
     #[arg(short = 't', long)]
-    pub token: Option<String>,
+    pub token: Option<SecretString>,
+
+    /// Cluster channel CA fingerprint (sha256 hex) — enables channel
+    /// enrollment (Design 0038 §2). Embedded by `ami join --print`.
+    #[arg(long, value_name = "SHA256")]
+    pub channel_ca_sha256: Option<String>,
 
     /// Additional Subject Alternative Names (SANs) for the K3s API server certificate
     #[arg(long, value_delimiter = ',')]
@@ -194,9 +200,14 @@ pub struct JoinArgs {
     /// Cluster control-plane API endpoint (e.g., https://192.168.1.10:6443)
     pub server_url: Option<String>,
 
-    /// Node join token or path to token file
+    /// Node join token, or a path to a file holding it (keeps the token out of the process list)
     #[arg(short = 't', long)]
-    pub token: Option<String>,
+    pub token: Option<SecretString>,
+
+    /// Cluster channel CA fingerprint (sha256 hex) — enables channel
+    /// enrollment (Design 0038 §2). Embedded by `ami join --print`.
+    #[arg(long, value_name = "SHA256")]
+    pub channel_ca_sha256: Option<String>,
 
     /// Join as control-plane management node rather than worker
     #[arg(long, visible_alias = "master")]
@@ -553,7 +564,7 @@ mod tests {
             panic!("expected join");
         };
         assert_eq!(j.server_url.as_deref(), Some("https://1.2.3.4:6443"));
-        assert_eq!(j.token.as_deref(), Some("t"));
+        assert_eq!(j.token.as_ref().map(|s| s.expose()), Some("t"));
         assert!(j.print.is_none());
     }
 

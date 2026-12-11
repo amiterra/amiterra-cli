@@ -1,0 +1,49 @@
+// Cluster agent channel — message payloads (Design 0038 §4.2).
+// Each payload is carried inside Envelope.payload and selected by
+// Envelope.kind. Evolution: additive-only within a major (Q14).
+include "envelope.fbs";
+
+/// Heartbeat (R9): periodic liveness/state of one agent.
+table HeartbeatFB {
+  status: string;
+  uptime_s: uint64;
+}
+
+/// One agent as seen in the cluster structure (R7/A14).
+table AgentInfoFB {
+  agent_id: string;
+  role: AgentRole;
+  // Agent's message schema generation (A14/Q14 mixed-version support).
+  schema_major: uint16;
+  schema_minor: uint16;
+  // Expiry of the agent's channel certificate (0038 §2.2).
+  cert_not_after_utc: uint64;
+  addr: string;
+}
+
+/// Cluster structure snapshot (R7/R8).
+table ClusterMembershipFB {
+  agents: [AgentInfoFB];
+  collector_agent_id: string;
+  epoch: uint64;
+  seq: uint64;
+  updated_at_utc: uint64;
+}
+
+/// Command (A11, phase 1 — minimal, unsigned by design; phase 2 reserves
+/// signed intent per Task 0012).
+table CommandFB {
+  command_id: string;
+  scope: string;
+  command_type: string;
+  expires_at_utc: uint64;
+  idempotency_key: string;
+}
+
+/// Command result (A11).
+table CommandResultFB {
+  command_id: string;
+  status: string;
+  error_code: string;
+  executed_at_utc: uint64;
+}

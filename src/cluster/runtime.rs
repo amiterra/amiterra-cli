@@ -50,6 +50,17 @@ impl ClusterIdentityFile {
         serde_yaml::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Persist the identity file (not secret) atomically.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let yaml = serde_yaml::to_string(self).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("yaml.tmp");
+        std::fs::write(&tmp, yaml).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
     pub fn to_identity(&self) -> Result<ClusterIdentity, String> {
         if self.cluster_id.is_empty() || self.agent_id.is_empty() {
             return Err("cluster_id/agent_id must be non-empty".into());
@@ -176,6 +187,39 @@ pub async fn run_worker_channel(
 pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, interval: Duration) {
     use crate::cluster::collector::Collector;
     let mut collector = Collector::new(id.clone(), now_epoch());
+
+    // Join-time enrollment endpoint (Design 0038 §2.2 bootstrap-flow):
+    // serves node certificates over pinned TLS; token auth inside.
+    match crate::cluster::bootstrap::load_collector_service(
+        Path::new(crate::cluster::pki::CLUSTER_STATE_DIR),
+        &id.cluster_id,
+    ) {
+        Ok(service) => {
+            let bind = tokio::net::TcpListener::bind((
+                "0.0.0.0",
+                crate::cluster::bootstrap::BOOTSTRAP_PORT,
+            ))
+            .await;
+            match bind {
+                Ok(listener) => {
+                    tracing::info!(
+                        port = crate::cluster::bootstrap::BOOTSTRAP_PORT,
+                        "channel bootstrap endpoint listening"
+                    );
+                    tokio::spawn(async move {
+                        if let Err(e) = std::sync::Arc::new(service).serve(listener).await {
+                            tracing::warn!("channel bootstrap endpoint stopped: {e:#}");
+                        }
+                    });
+                }
+                Err(e) => tracing::warn!("channel bootstrap listener failed: {e}"),
+            }
+        }
+        Err(e) => {
+            tracing::warn!("channel bootstrap unavailable (channel PKI not initialized?): {e:#}")
+        }
+    }
+
     // Self is always present; workers arrive via join facts / heartbeats.
     let mut tick = tokio::time::interval(interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

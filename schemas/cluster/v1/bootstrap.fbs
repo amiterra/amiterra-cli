@@ -1,0 +1,45 @@
+// Cluster agent channel — bootstrap enrollment (Design 0038 §2.2).
+//
+// Join-time exchange (one-shot, TLS with CA-hash pin): the worker proves
+// possession of the cluster join token and receives a node certificate bound
+// to (cluster_id, agent_id, role). The private key never leaves the node —
+// only the SubjectPublicKeyInfo travels.
+include "envelope.fbs";
+
+table BootstrapRequest {
+  schema_version: SchemaVersion;
+  cluster_id: string;
+  agent_id: string;
+  role: AgentRole;
+  // PKCS#10 certificate signing request (PEM) over the node's locally
+  // generated key. The requested subject is ignored — identity comes from
+  // this authenticated request.
+  csr_pem: string;
+  // Cluster join token (k3s join credential — same trust boundary as join).
+  // Transmitted only inside the pinned TLS session.
+  bootstrap_token: string;
+  // Nonce echo: response binding to this request (replay confusion defense).
+  request_nonce: [ubyte];
+}
+
+enum BootstrapStatus : uint8 {
+  Ok = 0,
+  InvalidToken = 1,
+  Denied = 2,
+  Error = 3,
+}
+
+table BootstrapResponse {
+  schema_version: SchemaVersion;
+  status: BootstrapStatus;
+  // PEM: node certificate issued by the cluster CA (leaf).
+  node_cert_pem: string;
+  // PEM: the cluster CA certificate (public).
+  ca_cert_pem: string;
+  not_after_utc: uint64;
+  request_nonce: [ubyte];
+  error: string;
+}
+
+root_type BootstrapRequest;
+file_identifier "AVB1";

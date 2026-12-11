@@ -8,6 +8,14 @@ use crate::providers::resolve_backend;
 use crate::ui::{Glyphs, Palette, Ui};
 
 pub async fn handle_init(args: InitArgs) -> Result<()> {
+    // `--token` accepts the value or a path to a file holding it (CLI help).
+    let args = InitArgs {
+        token: args
+            .token
+            .map(crate::secret::resolve_secret_or_file)
+            .transpose()?,
+        ..args
+    };
     // Join-signals on `init` are a released compat shortcut of `ami join`.
     if args.server_url.is_some() || args.token.is_some() {
         eprintln!(
@@ -253,6 +261,7 @@ pub async fn handle_join(args: JoinArgs) -> Result<()> {
         }),
         server_url: args.server_url,
         token: args.token,
+        channel_ca_sha256: args.channel_ca_sha256,
         node_ip: args.node_ip,
         node_external_ip: args.node_external_ip,
         tls_san: args.tls_san,

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::context::{AmiterraConfig, EnvironmentMode, ExecutionContext};
@@ -577,6 +577,12 @@ impl EnvironmentBackend for LinuxServerBackend {
             wait_for_node_readiness(NODE_READY_TIMEOUT_SECS)?;
             s_ready.success("Control-plane node registered and active");
         }
+
+        // 9a. Cluster agent channel identity (Design 0038 §2): the collector
+        // owns the cluster CA and serves join-time enrollment; other nodes
+        // enroll with the CA pin from `ami join --print` (or stay un-enrolled
+        // when the pin is absent — released join strings keep working).
+        setup_channel_identity(&node_config)?;
 
         // 9b. Storage tier card + node labels (best-effort kubectl).
         let storage_summary = {
@@ -1172,7 +1178,7 @@ pub fn render_k3s_config(config: &ClusterNodeConfig) -> String {
         yaml.push_str(&format!("server: \"{}\"\n", yaml_dq(url)));
     }
     if let Some(tok) = &config.cluster_token {
-        yaml.push_str(&format!("token: \"{}\"\n", yaml_dq(tok)));
+        yaml.push_str(&format!("token: \"{}\"\n", yaml_dq(tok.expose())));
     }
 
     if config.isolate_control_plane && config.role.is_control_plane() {
@@ -1363,6 +1369,136 @@ fn apply_storage_node_labels(_summary: &crate::storage::StoragePlanSummary) -> R
 /// (~200 MB of Cilium from quay.io) does not always fit in 60s.
 const NODE_READY_TIMEOUT_SECS: u64 = 300;
 
+/// Cluster agent channel identity (Design 0038 §2.1–2.2).
+///
+/// * collector (`control-plane-init`): cluster CA + collector certificate +
+///   identity file; the CA fingerprint becomes the join pin.
+/// * joining nodes: enrollment through the collector's bootstrap endpoint
+///   when `--channel-ca-sha256` is present; identity comes from the issued
+///   certificate.
+fn setup_channel_identity(node_config: &ClusterNodeConfig) -> Result<()> {
+    use crate::cluster::bootstrap::{enroll_and_persist, init_collector_channel};
+
+    let agent_id = hostname()?;
+    let identity_path = identity_file_path();
+
+    if node_config.role == NodeRole::ControlPlaneInit {
+        let cluster_id = probe_k8s_cluster_id()?;
+        let endpoint = format!("tls://{}:{}", node_config.node_ip, crate::cluster::CHANNEL_PORT);
+        let mut sans = vec![
+            agent_id.clone(),
+            "localhost".to_string(),
+            "127.0.0.1".to_string(),
+            node_config.node_ip.clone(),
+        ];
+        if let Some(ext) = &node_config.node_external_ip {
+            sans.push(ext.clone());
+        }
+        let pin = init_collector_channel(
+            Path::new(crate::cluster::pki::CLUSTER_STATE_DIR),
+            &identity_path,
+            &cluster_id,
+            &agent_id,
+            &endpoint,
+            sans,
+        )?;
+        Ui::step_done("Channel identity ready (cluster CA + collector certificate)", None);
+        Ui::step_info(
+            "Channel join pin",
+            &format!("ami join --print embeds --channel-ca-sha256 {pin}"),
+        );
+        return Ok(());
+    }
+
+    // Joining node: enrollment only when the operator passed the CA pin.
+    let Some(pin) = node_config.channel_ca_sha256.as_deref() else {
+        Ui::step_warn(
+            "Channel enrollment skipped: no --channel-ca-sha256 in this join \
+             (older join string). Re-print with `ami join --print` to enroll.",
+        );
+        return Ok(());
+    };
+    let Some(server_url) = node_config.server_url.as_deref() else {
+        bail!("channel enrollment requires the collector endpoint (--server-url)");
+    };
+    let host = crate::discovery::network::extract_host_from_url(server_url)
+        .context("parse collector host from --server-url")?;
+    let bootstrap_addr: std::net::SocketAddr = format!("{host}:{}", crate::cluster::bootstrap::BOOTSTRAP_PORT)
+        .parse()
+        .context("collector bootstrap address")?;
+    let endpoint = format!("tls://{host}:{}", crate::cluster::CHANNEL_PORT);
+    let token = node_config
+        .cluster_token
+        .as_ref()
+        .map(|t| t.expose().to_owned())
+        .context("channel enrollment requires the join token")?;
+
+    // Provider init is a sync step inside the async install flow; the
+    // documented bridge for a bounded blocking call on the multi-thread
+    // runtime is block_in_place.
+    tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(enroll_and_persist(
+            bootstrap_addr,
+            pin,
+            &agent_id,
+            &endpoint,
+            &token,
+            Path::new(crate::cluster::pki::CLUSTER_STATE_DIR),
+            &identity_path,
+        ))
+    })
+    .map_err(|e| anyhow::anyhow!("channel enrollment failed: {e:#}"))?;
+    Ui::step_done("Channel enrollment complete (node certificate issued)", None);
+    Ok(())
+}
+
+/// Where the identity file lives — mirrors `ClusterIdentityFile::load_default`
+/// priority so saves and loads always agree.
+fn identity_file_path() -> PathBuf {
+    let etc = PathBuf::from("/etc/amiterra/cluster-identity.yaml");
+    if etc.parent().map(|p| p.exists()).unwrap_or(false) {
+        return etc;
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".amiterra/cluster-identity.yaml")
+}
+
+fn hostname() -> Result<String> {
+    let out = Command::new("hostname").output().context("probe hostname")?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if name.is_empty() {
+        bail!("empty hostname");
+    }
+    Ok(name)
+}
+
+/// Stable cluster id: UID of the `kube-system` namespace (Q1, 0037 §5.1).
+fn probe_k8s_cluster_id() -> Result<String> {
+    let out = Command::new("k3s")
+        .args([
+            "kubectl",
+            "--request-timeout=10s",
+            "get",
+            "ns",
+            "kube-system",
+            "-o",
+            "jsonpath={.metadata.uid}",
+        ])
+        .output()
+        .context("run k3s kubectl")?;
+    if !out.status.success() {
+        bail!(
+            "cannot read kube-system UID: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let uid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if uid.is_empty() {
+        bail!("empty kube-system UID");
+    }
+    Ok(uid)
+}
+
 fn wait_for_node_readiness(timeout_secs: u64) -> Result<()> {
     let start = std::time::Instant::now();
     while start.elapsed().as_secs() < timeout_secs {
@@ -1550,7 +1686,8 @@ node-ip: 10.0.0.5
             service_cidr: "10.43.0.0/16".to_string(),
             tls_sans: vec!["node1.infra.amiterra.io".to_string()],
             server_url: None,
-            cluster_token: Some("secret123".to_string()),
+            cluster_token: Some("secret123".into()),
+            channel_ca_sha256: None,
             isolate_control_plane: true,
             apply_performance_tuning: false,
             gitops_bootstrap: false,
@@ -1581,7 +1718,8 @@ node-ip: 10.0.0.5
             service_cidr: "10.43.0.0/16".to_string(),
             tls_sans: vec![],
             server_url: Some("https://10.0.1.10:6443".to_string()),
-            cluster_token: Some("join-token".to_string()),
+            cluster_token: Some("join-token".into()),
+            channel_ca_sha256: None,
             isolate_control_plane: false,
             apply_performance_tuning: false,
             gitops_bootstrap: false,
@@ -1628,6 +1766,7 @@ node-ip: 10.0.0.5
             tls_sans: vec![],
             server_url: None,
             cluster_token: None,
+            channel_ca_sha256: None,
             isolate_control_plane: false,
             apply_performance_tuning: false,
             gitops_bootstrap: false,

@@ -58,6 +58,22 @@ getrandom = "0.3"
 sha2 = "0.11"
 base64 = "0.23"
 tempfile = "3.27"
+# Hidden terminal input (join token prompt must not echo, R22)
+rpassword = "7.5.5"
+
+# Cluster channel PKI + mTLS (Design 0038 §2): cluster CA, node certs.
+rcgen = { version = "0.14.12", features = ["x509-parser"] }
+rustls = "0.23.49"
+tokio-rustls = "0.26.6"
+rustls-pki-types = "1.16.0"
+x509-parser = "0.18.1"
+
+# Cluster channel wire format (Design 0037 R11): FlatBuffers + versioned schemas.
+flatbuffers = "25.12.19"
+# Certificate validity windows (rcgen's public time type).
+time = "0.3.55"
+# Constant-time comparison for join-token verification (R22/R5).
+subtle = "2.6.1"
 
 # Release integrity (Design Doc 0036): signatures, keyset, update store
 ed25519-dalek = { version = "2", features = ["std"] }

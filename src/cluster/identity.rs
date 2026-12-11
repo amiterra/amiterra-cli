@@ -19,6 +19,16 @@ impl AgentRole {
             AgentRole::Worker => "worker",
         }
     }
+
+    /// Parse a role name as it appears in certificate subjects (OU) and
+    /// identity files.
+    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "collector" => Ok(AgentRole::Collector),
+            "worker" => Ok(AgentRole::Worker),
+            other => anyhow::bail!("unknown agent role '{other}' — use `collector` or `worker`"),
+        }
+    }
 }
 
 /// Identity of one agent. Labels are *claims*; authentication is mTLS

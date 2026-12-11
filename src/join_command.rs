@@ -14,7 +14,7 @@ use std::path::Path;
 use crate::ui::{Palette, Ui};
 
 /// k3s node token (root-only, 0600) — read on demand, never cached elsewhere.
-pub const NODE_TOKEN_PATH: &str = "/var/lib/rancher/k3s/server/node-token";
+pub const NODE_TOKEN_PATH: &str = crate::cluster::bootstrap::K3S_NODE_TOKEN_PATH;
 /// k3s config rendered by `ami init` (contains `node-ip`).
 pub const K3S_CONFIG_PATH: &str = "/etc/rancher/k3s/config.yaml";
 /// API server port of the k3s control plane.
@@ -69,12 +69,34 @@ pub fn parse_node_ip(config_yaml: &str) -> Option<String> {
 }
 
 /// Build the full `ami join …` string for `role` (pure, unit-tested).
-pub fn render_join_command(role: JoinRole, endpoint: &str, token: &str) -> String {
+///
+/// `channel_pin` (SHA-256 hex of the cluster CA) enables channel enrollment on
+/// the joining node (Design 0038 §2.2, kubeadm-style discovery).
+pub fn render_join_command(
+    role: JoinRole,
+    endpoint: &str,
+    token: &str,
+    channel_pin: Option<&str>,
+) -> String {
     let cp_flag = match role {
         JoinRole::Worker => String::new(),
         JoinRole::ControlPlane => " --control-plane".to_string(),
     };
-    format!("sudo ami join {endpoint} --token {token}{cp_flag}")
+    let pin_flag = match channel_pin {
+        Some(pin) => format!(" --channel-ca-sha256 {pin}"),
+        None => String::new(),
+    };
+    format!("sudo ami join {endpoint} --token {token}{cp_flag}{pin_flag}")
+}
+
+/// SHA-256 hex of the cluster CA certificate, when the channel PKI is
+/// initialized on this node (collector). Absent = legacy join string.
+pub fn channel_join_pin() -> Option<String> {
+    let path = std::path::Path::new(crate::cluster::pki::CLUSTER_STATE_DIR)
+        .join(crate::cluster::pki::CA_CERT_FILE);
+    let raw = std::fs::read_to_string(path).ok()?;
+    let der = crate::cluster::pki::pem_to_der(&raw).ok()?;
+    Some(crate::cluster::pki::hex_sha256(&der))
 }
 
 /// Read the node token (root-only file).
@@ -108,6 +130,7 @@ pub fn handle(role_raw: Option<&str>, json: bool) -> Result<()> {
 
     let endpoint = resolve_endpoint(Path::new(K3S_CONFIG_PATH))?;
     let token = read_node_token(Path::new(NODE_TOKEN_PATH))?;
+    let pin = channel_join_pin();
 
     if json {
         let reports: Vec<JoinCommandReport> = roles
@@ -115,7 +138,7 @@ pub fn handle(role_raw: Option<&str>, json: bool) -> Result<()> {
             .map(|r| JoinCommandReport {
                 role: r.label().to_string(),
                 endpoint: endpoint.clone(),
-                command: render_join_command(*r, &endpoint, &token),
+                command: render_join_command(*r, &endpoint, &token, pin.as_deref()),
             })
             .collect();
         println!("{}", serde_json::to_string_pretty(&reports)?);
@@ -138,7 +161,7 @@ pub fn handle(role_raw: Option<&str>, json: bool) -> Result<()> {
         println!(
             "    {} {}",
             Palette::dim("$"),
-            Palette::bold_blue(&render_join_command(*role, &endpoint, &token))
+            Palette::bold_blue(&render_join_command(*role, &endpoint, &token, pin.as_deref()))
         );
         println!();
     }
@@ -173,9 +196,19 @@ mod tests {
 
     #[test]
     fn render_join_command_worker_and_cp() {
-        let w = render_join_command(JoinRole::Worker, "https://1.2.3.4:6443", "TOK");
+        let w = render_join_command(JoinRole::Worker, "https://1.2.3.4:6443", "TOK", None);
         assert_eq!(w, "sudo ami join https://1.2.3.4:6443 --token TOK");
-        let cp = render_join_command(JoinRole::ControlPlane, "https://1.2.3.4:6443", "TOK");
+        let cp = render_join_command(JoinRole::ControlPlane, "https://1.2.3.4:6443", "TOK", None);
+        let pinned = render_join_command(
+            JoinRole::Worker,
+            "https://1.2.3.4:6443",
+            "TOK",
+            Some("abc123"),
+        );
+        assert_eq!(
+            pinned,
+            "sudo ami join https://1.2.3.4:6443 --token TOK --channel-ca-sha256 abc123"
+        );
         assert_eq!(
             cp,
             "sudo ami join https://1.2.3.4:6443 --token TOK --control-plane"

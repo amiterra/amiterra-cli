@@ -1,0 +1,48 @@
+// Cluster agent channel — envelope (Design 0038 §4.1).
+// Every agent-to-agent message is wrapped in Envelope; the payload is a
+// FlatBuffer selected by `kind` (0038 §4.2).
+//
+// Evolution rules (Q14): minor versions are additive only (unknown fields are
+// ignored); a major mismatch is an explicit incompatibility; N-1 agents are
+// supported within one major.
+
+/// Wire schema version of this message (Q14).
+struct SchemaVersion {
+  major: uint16;
+  minor: uint16;
+}
+
+/// Role of the sending agent (0038 §2.1).
+enum AgentRole : uint8 {
+  Worker = 0,
+  Collector = 1,
+}
+
+/// Message class; selects the payload FlatBuffer (0038 §4.2).
+enum MessageKind : uint8 {
+  Heartbeat = 0,
+  Membership = 1,
+  Command = 2,
+  CommandResult = 3,
+  Diag = 4,
+}
+
+table Envelope {
+  schema_version: SchemaVersion;
+  cluster_id: string;
+  agent_id: string;
+  role: AgentRole;
+  kind: MessageKind;
+  // R12: UTC send time (unix ms), taken when the message was formed.
+  sent_at_utc: uint64;
+  // A3/A13 anti-replay: sender generation + monotonic sequence inside it.
+  epoch: uint64;
+  seq: uint64;
+  // Expiry for state/structure snapshots (R15 short-TTL model).
+  ttl_ms: uint32;
+  // FlatBuffer payload, typed by `kind` (0038 §4.2).
+  payload: [ubyte];
+}
+
+root_type Envelope;
+file_identifier "AVC1";

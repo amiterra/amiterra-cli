@@ -5,6 +5,7 @@ use std::io::{IsTerminal, Write, stdin, stdout};
 use crate::cli::InitArgs;
 use crate::discovery::{DiscoveryReport, HostTopology};
 use crate::features::{FeatureContext, FeatureRequest, StoragePlan};
+use crate::secret::SecretString;
 use crate::ui::{Palette, Ui};
 
 /// Target role of the node within the Kubernetes cluster.
@@ -61,7 +62,11 @@ pub struct ClusterNodeConfig {
     pub service_cidr: String,
     pub tls_sans: Vec<String>,
     pub server_url: Option<String>,
-    pub cluster_token: Option<String>,
+    #[serde(default)]
+    pub cluster_token: Option<SecretString>,
+    /// Cluster channel CA fingerprint (sha256 hex) for channel enrollment.
+    #[serde(default)]
+    pub channel_ca_sha256: Option<String>,
     pub isolate_control_plane: bool,
     /// Opt-in performance profile (`ami tune apply`) after install.
     #[serde(default)]
@@ -291,11 +296,12 @@ impl TerminalWizard {
             if cluster_token.is_none() {
                 print!("  {} Cluster Join Token: ", Palette::cyan("?"));
                 stdout().flush()?;
-                let mut input = String::new();
-                stdin().read_line(&mut input)?;
+                // R22: the token must not echo into the terminal.
+                let input = rpassword::read_password()
+                    .map_err(|e| anyhow::anyhow!("failed to read join token: {e}"))?;
                 let trimmed = input.trim();
                 if !trimmed.is_empty() {
-                    cluster_token = Some(trimmed.to_string());
+                    cluster_token = Some(SecretString::new(trimmed));
                 } else {
                     bail!("Cluster token is required to join an existing cluster");
                 }
@@ -435,6 +441,7 @@ impl TerminalWizard {
             storage: StoragePlan::Skip,
             server_url: args.server_url.clone(),
             cluster_token: args.token.clone(),
+            channel_ca_sha256: args.channel_ca_sha256.clone(),
             isolate_control_plane: args.isolate_control_plane,
             apply_performance_tuning: args.tune_apply,
             gitops_bootstrap: args.gitops_bootstrap,

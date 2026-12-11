@@ -20,6 +20,7 @@ mod providers;
 /// see the separate `amiterra-release` binary (Design Doc 0036).
 pub use amiterra::cluster;
 pub use amiterra::release;
+pub use amiterra::secret;
 pub mod storage;
 pub mod tune;
 pub mod ui;
