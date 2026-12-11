@@ -144,7 +144,7 @@ ssh root@node 'ami update --from /tmp --yes'   # or install manually after verif
 ----
 
 The GitOps layer (Flux controllers) is vendored into the binary with a pinned
-checksum, so `ami gitops bootstrap` also works without internet access.
+checksum, so `ami gitops apply` also works without internet access.
 
 == Next
 

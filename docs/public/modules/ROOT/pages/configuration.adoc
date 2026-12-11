@@ -50,7 +50,8 @@ for automation and non-standard layouts.
 |Runtime state: tuning baseline, storage state, GitOps state and keys
 
 |`/etc/sysctl.d/98-amiterra-platform.conf`
-|Platform prep drop-in (written by `init`)
+|Host-layer drop-in: pod-networking sysctls (written by `init`; re-appliable
+via `tune apply --layer host`)
 
 |`/etc/sysctl.d/99-amiterra-tune.conf`
 |Performance profile drop-in (written by `tune apply`, removed on rollback)

@@ -22,7 +22,7 @@ validation rules — pick whichever fits your workflow.
 |pick passports → topology assembled (dependencies auto-completed) → review diff → *Apply* → agent commits → Flux deploys
 
 |Local (CLI, air-gap)
-|write `topology.yaml` + a catalog directory → `ami topology validate` → `ami topology diff` → `ami apply` → agent commits → Flux deploys
+|write `topology.yaml` + a catalog directory → `ami topology validate` → `ami topology diff` → `ami topology apply` → agent commits → Flux deploys
 |===
 
 == Local door walkthrough
@@ -86,7 +86,7 @@ ami topology diff -f topology.yaml --catalog ./catalog/
 +
 [source,bash]
 ----
-ami apply -f topology.yaml --catalog ./catalog/ --yes
+ami topology apply -f topology.yaml --catalog ./catalog/ --yes
 # applied: commit … (tree_hash verified by the agent)
 ----
 
@@ -129,5 +129,4 @@ credentials (ADR 0014); every commit is the agent's.
   provider; the only infrastructure is the node itself.
 
 See also: xref:topology-exposure.adoc[Topology-driven Exposure] for the
-exposure contract, and the platform Design Docs 0020/0026 for the intent
-lifecycle and the bundle format.
+exposure contract and the intent lifecycle behind the delivery bundle.

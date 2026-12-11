@@ -1,0 +1,94 @@
+= Cluster Agent Channel
+:description: How nodes in your cluster stay in sync — live cluster structure, agent health, and built-in diagnostics with `ami cluster status`.
+:keywords: cluster, agent, channel, heartbeat, membership, status, diagnostics, isolation
+
+[.lead]
+Every node runs a small agent inside `amiterra.service`. Agents keep a shared,
+up-to-date picture of the cluster — who is in it, what role each node plays,
+and who is reachable — and show it to you with a single command.
+
+== Why this matters
+
+[cols="1,3", options="header"]
+|===
+| For everyone | For engineers
+
+| You always know what your cluster looks like — from any node, at any time.
+| One node aggregates heartbeats and publishes the cluster structure; every node keeps a cached view.
+
+| The channel is private to your cluster. Even on a shared network, other clusters cannot see or join it.
+| Every message is bound to a cluster identity and agent identity; foreign, stale, and replayed messages are dropped before processing.
+
+| It stays out of the way: tiny periodic messages, bounded memory, no busy loops.
+| Bounded queues and caches with a strict drop policy — nothing grows without limit.
+
+| A flaky node or a short outage does not make the cluster map flicker.
+| Presence has three states (`recent`, `unreachable`, `left`); unreachable nodes stay listed until they are really gone.
+
+| When something looks wrong, you can turn on diagnostics live — no restart, no downtime.
+| `ami agent debug on\|off` flips tracing at runtime; debug output never contains secrets.
+|===
+
+== Commands
+
+`ami cluster status [--json]`::
+  Show cluster structure and agent state: your identity and role, channel
+  metrics, and the membership view (the full map on the control-plane node,
+  the cached view on workers). `--json` prints machine-readable output.
+
+`ami agent debug on|off`::
+  Enable or disable debug traces of inter-agent interactions without
+  restarting the service. Traces show message kinds, identities, and sequence
+  numbers — never secrets.
+
+[source,bash]
+----
+ami cluster status
+ami cluster status --json
+sudo ami agent debug on
+----
+
+Example output:
+
+[source,text]
+----
+cluster : prod-eu
+agent   : node2 (worker)
+state   : active_online
+debug   : off
+epoch   : 1733750000000  seq: 0
+metrics : sent=120 recv=118 dropped=0 reconnects=1 queue=0
+membership (3 agents, seq 42):
+  - node1 role=collector presence=Recent schema=1.x
+  - node2 role=worker presence=Recent schema=1.x
+  - node3 role=worker presence=Unreachable schema=1.x
+----
+
+== How it works
+
+. The node that runs the cluster control plane acts as the *collector*: it
+  accepts heartbeats, tracks presence, and publishes the cluster structure.
+. Every other node runs a *worker*: it sends a small heartbeat about every 30
+  seconds and applies structure updates from its collector.
+. Workers talk only to their collector — never to each other — so the traffic
+  pattern stays simple and predictable at any cluster size.
+. A node that misses heartbeats is marked `unreachable` but keeps its place in
+  the structure; an explicit leave removes it.
+. The last known structure is cached on disk, so `ami cluster status` keeps
+  working even while a node is temporarily disconnected.
+
+== Safe and light by design
+
+* **Cluster isolation.** Messages carry their cluster identity; anything from
+  another cluster is refused — even on the same network segment.
+* **Freshness and replay protection.** Every message has a generation and
+  sequence number plus a time-to-live; expired and replayed messages are
+  dropped, and unknown senders cannot grow agent memory.
+* **Bounded resources.** Queues and caches have hard limits with a defined
+  drop order; the channel is designed for a small, steady memory footprint.
+* **Graceful degradation.** If the link to the collector breaks, the node goes
+  offline quietly — no retry storms — and recovers on its own when the link
+  returns.
+* **Local, private state.** Status and diagnostics live in an owner-only
+  directory on the node; `ami cluster status` reads local state and never
+  needs network access.

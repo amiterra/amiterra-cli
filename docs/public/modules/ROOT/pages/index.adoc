@@ -23,6 +23,9 @@ lifecycle, GitOps, and diagnostics — in one static binary.
 |Look up a command or flag
 |xref:commands.adoc[Command Reference]
 
+|See live cluster structure and agent state
+|xref:agent-channel.adoc[Cluster Agent Channel]
+
 |Configure it for automation
 |xref:configuration.adoc[Configuration]
 
@@ -72,16 +75,16 @@ Details and the full model: xref:safety.adoc[Safety & Reversibility].
 |Area |Commands
 
 |Cluster lifecycle
-|`ami init`, `ami join`, `ami join-command`, `ami up`, `ami down`, `ami status`
+|`ami init`, `ami join`, `ami join --print`, `ami up`, `ami down`, `ami status`
 
 |Host tuning (opt-in, reversible)
 |`ami tune plan`, `ami tune apply`, `ami tune rollback`, `ami tune status`
 
 |GitOps (Flux + Git binding, opt-in)
-|`ami gitops bootstrap`, `ami gitops status`
+|`ami gitops apply`, `ami gitops status`
 
 |Storage tiers
-|`ami storage status`, `ami storage plan`, `ami storage prepare`, `ami storage rollback`
+|`ami storage status`, `ami storage plan`, `ami storage apply`, `ami storage rollback`
 
 |Diagnostics
 |`ami doctor` (alias: `ami preflight`)

@@ -94,7 +94,7 @@ sudo ami tune rollback # restore the captured baseline at any time
 
 [source,bash]
 ----
-sudo ami gitops bootstrap --node-ip <node-ip>
+sudo ami gitops apply --node-ip <node-ip>
 sudo ami gitops status
 ----
 
@@ -109,10 +109,10 @@ Re-running is safe: the command converges and reports "Seed up to date".
 ----
 sudo ami storage status   # tier + policy for this node
 sudo ami storage plan     # Order/Improve guide (read-only)
-sudo ami storage prepare --disk <disk>   # opt-in: dedicated LVM disk (tier s1)
+sudo ami storage apply --disk <disk>   # opt-in: dedicated LVM disk (tier s1)
 ----
 
-`storage prepare` creates the LVM volume, formats it, mounts it at the data
+`storage apply` creates the LVM volume, formats it, mounts it at the data
 root, and refreshes tier labels in the same run. Reversible with
 `ami storage rollback`.
 
@@ -123,7 +123,7 @@ treat it as a secret):
 
 [source,bash]
 ----
-ami join-command worker          # or: ami join-command control-plane
+ami join --print worker          # or: ami join --print control-plane
 ----
 
 Run the printed line on the joining node. That is the whole join flow.

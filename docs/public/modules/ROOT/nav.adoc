@@ -3,6 +3,7 @@
 * xref:quickstart.adoc[Quickstart]
 * xref:commands.adoc[Command Reference]
 * xref:cli-update.adoc[Update & Rollback]
+* xref:agent-channel.adoc[Cluster Agent Channel]
 * xref:contracts.adoc[Platform Contracts]
 * xref:configuration.adoc[Configuration]
 * xref:topology-exposure.adoc[Topology-driven Exposure]

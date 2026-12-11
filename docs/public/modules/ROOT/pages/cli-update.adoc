@@ -22,7 +22,7 @@ automatically.
 | `RuntimeRelease` with `autoUpgrade: false` by default; digest pinning available.
 
 | You can see what is installed and what is trusted.
-| `ami versions` shows versions, digests, and embedded trust status.
+| `ami version` shows versions, digests, and embedded trust status.
 |===
 
 == Commands
@@ -34,7 +34,7 @@ automatically.
 | `ami update`
 | Install the latest stable (or report "already current")
 
-| `ami update --check`
+| `ami update check`
 | Report whether an update is available; change nothing
 
 | `ami update --to <version>`
@@ -43,7 +43,7 @@ automatically.
 | `ami update --to v0.2.0-rc.1 --source github`
 | Install a pre-release from GitHub Releases (candidates)
 
-| `ami update --rollback`
+| `ami update rollback`
 | Return to the last known-good version
 
 | `ami update --from <dir>`
@@ -52,11 +52,12 @@ automatically.
 | `ami update --dry-run`
 | Show the plan without installing
 
-| `ami versions`
+| `ami version`
 | Installed, known-good, digests, and embedded trust status
 |===
 
 `--yes` / `-y` skips confirmations. `--json` prints machine-readable output.
+`ami update` is also available as `ami self-update`.
 
 == How verification works
 

@@ -15,7 +15,7 @@ without internet.
 
 === Where do my secrets live?
 Join tokens are root-only on the control-plane node and revealed only by
-`ami join-command`. The GitOps private key is generated on the node, stored
+`ami join --print`. The GitOps private key is generated on the node, stored
 `0600`, and never leaves it — even `ami gitops status` shows only a
 fingerprint. See xref:safety.adoc[Safety & Reversibility].
 
@@ -45,7 +45,7 @@ planned; today the tested path is `uninstall` + fresh `init` for major jumps.
 
 === What happens when a command fails halfway?
 Readiness gates stop the flow before success is reported or state is recorded.
-A failed `gitops bootstrap`, for example, does not claim "bootstrapped" —
+A failed `gitops apply`, for example, does not claim "bootstrapped" —
 re-run it and it converges from where it stopped.
 
 === Is this production-ready?
@@ -58,12 +58,13 @@ keep the `--dry-run` habit, and read xref:safety.adoc[Safety & Reversibility].
 === Does it work air-gapped?
 Yes. The binary is static, tuning profiles are embedded, and Flux manifests are
 vendored into the binary with a pinned checksum. Copy the binary, run
-`ami init`, then `ami gitops bootstrap` — no internet required. The default
+`ami init`, then `ami gitops apply` — no internet required. The default
 GitOps provider is a local bare repository on the node itself.
 
 === Single node or multi-node?
-Both. `ami init` builds a single-node cluster; `ami join-command` +
-`ami join` adds control-plane (HA) and worker nodes. GitOps bootstrap runs on
+Both. `ami init` builds a single-node cluster; `ami join` adds control-plane
+(HA) and worker nodes — `ami join --print` prints the join strings for them.
+GitOps bootstrap runs on
 the cluster-init node only — join nodes cannot rebind the cluster's Git
 repository. The target (production vs sandbox) is chosen in one unified picker
 at init and remembered afterwards.

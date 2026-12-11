@@ -135,5 +135,4 @@ exposure removes the artifacts and returns the cluster to exactly the
 `ami init` baseline.
 
 See also: link:https://github.com/amispec/amispec[AmiSpec specification]
-(`amispec/docs/specification.adoc`, "Exposure contract") and Design Doc 0025 in
-the platform repository.
+(`amispec/docs/specification.adoc`, "Exposure contract") for the full contract.

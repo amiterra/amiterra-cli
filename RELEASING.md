@@ -113,7 +113,7 @@ Then smoke on a disposable host:
 ```bash
 ami update --to v0.1.1-rc.1 --source github --yes
 ami --version          # must print v0.1.1-rc.1
-ami update --rollback --yes
+ami update rollback --yes
 ami update --to v0.1.1-rc.1 --source github --yes
 ```
 
@@ -153,7 +153,7 @@ Verify from a clean machine:
 ```bash
 curl -fsSL https://get.amiterra.io | bash
 ami --version
-ami update --check   # expect "already current"
+ami update check   # expect "already current"
 ```
 
 ---

@@ -14,7 +14,7 @@ its documentation.
 == Discoverability
 
 * `ami contracts [--json] [--section <name>]` — the full registry, offline.
-* `ami versions [--json]` — pinned component versions (the exact values the
+* `ami version [--json]` — pinned component versions (the exact values the
   installer deploys; plan compatibility against these, not against "latest").
 * `ami doctor` — verifies contract invariants against the live host/cluster
   (StorageClass, data root, Cilium manifest invariants, foreign PVC classes).
@@ -66,7 +66,7 @@ topology commands use that cache by default.
 | `gitops-repo-layout`
 | `clusters/<id>/{flux-system, 01-node-tuning, 02-operators-and-networking, 03-stateful-clusters, 04a-provisioners-day2, 04b-app-migrations-expand, 05-applications, 06-zero-trust-and-observability}, catalog/, topology.yaml, _intent/, _meta/`
 | stable
-| `amispec-compile` (Design Doc 0026 §1.3)
+| `amispec-compile` (bundle compiler)
 
 | `gitops-remote`
 | `ssh://amiterra-git@<node-ip>/var/lib/amiterra/git/infra.git`
@@ -128,10 +128,10 @@ cluster and a broken one; `ami doctor` checks both.
 | `versions-pins`
 | k3s `v1.37.1+k3s1`, Cilium chart `1.20.2`, Flux `2.10.0`, cert-manager `v1.16.2`, AmiSpec schema `1.0.0`
 | stable
-| installer constants (`ami versions`)
+| installer constants (`ami version`)
 |===
 
-A pin change is a release event. Read `ami versions --json` for tooling —
+A pin change is a release event. Read `ami version --json` for tooling —
 never scrape the network for "latest".
 
 == State files
@@ -187,7 +187,7 @@ protection until enforcement ships.
 Current JSON shapes (experimental — fields may change with a changelog note):
 
 * `ami contracts --json` → `{ "contracts": [ { "id", "title", "value", "stability", "since", "source", ... } ] }`
-* `ami versions --json` → `{ "cli", "k3s", "ciliumChart", "flux", "certManager", "amispecSchema" }`
+* `ami version --json` → `{ "cli", "k3s", "ciliumChart", "flux", "certManager", "amispecSchema" }`
 * `ami doctor --json` → report including `contract_checks` and `network_drift`
 * `ami network status --json` → `{ "drift", "snapshot_mismatch", "egress_ip", "cloud_provider" }`
 * `amiterra-poc-report/v1` (internal test tooling behind the hidden

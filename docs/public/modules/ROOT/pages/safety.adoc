@@ -33,9 +33,9 @@ changes, and how each change is reversed.
 |kube-proxy replacement, host routing, optional WireGuard
 |`ami uninstall`
 
-|Platform prep sysctls (`98-amiterra-platform.conf`)
+|Host-layer sysctls (`98-amiterra-platform.conf`)
 |`ip_forward` and related pod-networking settings
-|`ami uninstall` / `ami tune rollback`
+|`ami uninstall`; `ami tune rollback` reverts what `ami tune apply` changed
 
 |Data root + StorageClass
 |Universal stateful storage baseline
@@ -76,7 +76,7 @@ an explicit flag (`--tune-apply`, `--gitops-bootstrap`, `--storage-disk`), or
 * **Never applies blacklisted kernel parameters.** `kernel.core_pattern`,
   `kernel.modprobe`, `fs.suid_dumpable`, `net.ipv4.ip_forward` (in tuning
   profiles), panic keys — refused by guardrails regardless of input.
-* **Never prints join tokens.** Use `ami join-command` to reveal them
+* **Never prints join tokens.** Use `ami join --print` to reveal them
   explicitly; install output shows the lookup command instead.
 * **Never sends telemetry or uploads secrets** without consent. Deploy key
   fingerprints are shown for verification; private key material is not.
@@ -94,7 +94,7 @@ an explicit flag (`--tune-apply`, `--gitops-bootstrap`, `--storage-disk`), or
 |Secret |Handling
 
 |Cluster join token
-|Stored root-only; revealed only by `ami join-command`; never in logs or status
+|Stored root-only; revealed only by `ami join --print`; never in logs or status
 
 |GitOps deploy key (private)
 |Generated on node (ed25519), mode `0600`, never transmitted; public key
@@ -132,7 +132,7 @@ sudo ami tune apply      # baseline captured automatically
 sudo ami tune rollback   # host is back to the captured baseline
 
 # Storage: opt-in LVM, removable
-sudo ami storage prepare --disk nvme2n1
+sudo ami storage apply --disk nvme2n1
 sudo ami storage rollback --vg amiterra-data
 
 # Everything
@@ -146,7 +146,7 @@ of the flow, and anything that could not be removed is listed explicitly.
 
 == Reliability characteristics
 
-* **Idempotent converge** — re-running `init`, `gitops bootstrap`, or `tune
+* **Idempotent converge** — re-running `init`, `gitops apply`, or `tune
   apply` converges; it does not stack changes.
 * **Pinned versions** — k3s version and Flux manifests are pinned and verified
   (SHA-256) at install/bootstrap time; no floating "latest".

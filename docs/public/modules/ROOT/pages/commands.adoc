@@ -38,10 +38,8 @@ Key flags:
 |Network and API certificate overrides
 
 |`--server-url`, `--token`
-|Join an existing cluster non-interactively (same values `ami join` takes)
-
-|`--claim-token`
-|Registration token for Amiterra Cloud auto-registration
+|Join an existing cluster non-interactively (same values `ami join` takes).
+This is a compat shortcut — prefer `ami join` for attaching to a cluster
 
 |`--isolate-control-plane`
 |Taint control-plane nodes so regular workloads do not schedule there
@@ -68,9 +66,16 @@ flagged — `--yes` never means "everything on".
 |Show the plan; change nothing
 |===
 
+Cluster-scoped flags (`--pod-cidr`, `--service-cidr`) are valid only with
+`--role control-plane-init` — the role that creates a new cluster. On
+`control-plane`/`worker` roles the CLI refuses them instead of ignoring,
+because those nodes adopt the CIDRs the cluster already has.
+
 == `ami join`
 
-Join an existing cluster.
+Join an existing cluster. One command covers both cases: on a fresh host
+`ami join` provisions the node and attaches it; on an already-provisioned node
+it just attaches.
 
 [source,bash]
 ----
@@ -78,11 +83,43 @@ sudo ami join https://<primary-ip>:6443 --token <token> -y
 sudo ami join https://<primary-ip>:6443 --token <token> --control-plane -y
 ----
 
-Get the exact command (with token) from the first node: `ami join-command worker`
-or `ami join-command control-plane`. Supports the same feature flags as `init`
+Get the exact command (with token) from the first node with `ami join --print`:
+
+[source,bash]
+----
+ami join --print                 # both roles (default: all)
+ami join --print worker
+ami join --print control-plane
+ami join --print worker --json
+----
+
+`--print` takes an optional role — `all` (default), `worker`, or
+`control-plane` (short forms `w` and `cp` are accepted too). It only prints a
+command for another node and never changes this host. `ami join-command` is a
+compat alias of `ami join --print`. Supports the same feature flags as `init`
 (`--all-features`, `--storage-disk`, `--tune-apply`, `--gitops-bootstrap`) plus
 `--node-ip`, `--node-external-ip`, `--tls-san`, `--dry-run`. GitOps bootstrap is
 cluster-scoped and is skipped with a warning on join nodes.
+
+How the three commands spell roles:
+
+[cols="1,2"]
+|===
+|Command |Role
+
+|`ami init`
+|`--role control-plane-init` (creates the cluster) \| `--role control-plane` \|
+`--role worker` — shorthands like `init`, `primary`, `server`, `master`,
+`agent` are accepted too
+
+|`ami join`
+|worker by default; `--control-plane` (alias `--master`) to join as an HA
+control-plane node
+
+|`ami join --print`
+|`all` (default) \| `worker` \| `control-plane` — shorthands `w` and `cp` are
+accepted too
+|===
 
 == `ami up` / `ami down`
 
@@ -110,28 +147,41 @@ Diagnostics and preflight checks (alias: `ami preflight`). Read-only.
 ----
 sudo ami doctor          # readiness (auto-detects server/workstation posture)
 sudo ami doctor --json   # machine-readable
-sudo ami doctor --storage  # storage inventory shortcut
 ----
+
+For storage inventory and the tier plan, run `ami storage plan`.
 
 == `ami tune`
 
-Guarded, reversible kernel tuning. The tuning profiles ship inside the binary —
-no external files to fetch, so the commands work air-gapped.
+Guarded, reversible kernel tuning for **this host**. The tuning profiles ship
+inside the binary — no external files to fetch, so the commands work air-gapped.
+Tuning is organized in layers; `plan`, `apply`, and `rollback` cover all layers
+unless you narrow them with `--layer`:
+
+* `host` — instance-level settings the cluster needs: OS kernel sysctls for pod
+  networking today, k3s service settings later. `ami init` applies this layer up
+  front; `ami tune apply --layer host` re-applies it at any time.
+* `performance` — the opt-in profile: TCP/BPF/ARP (`bbr`, `fq`, `somaxconn`),
+  file capacity (`fs.file-max`, inotify), `vm.swappiness`, and process limits.
 
 [source,bash]
 ----
-ami tune plan       # preview changes (no writes)
-ami tune apply      # apply; captures baseline first, prints Verify hints
-ami tune rollback   # restore the baseline
-ami tune status     # what is applied right now
-ami tune platform   # re-apply minimal platform prep only
+ami tune plan                       # preview changes (no writes)
+ami tune apply                      # apply all layers; baseline captured first
+ami tune apply --layer performance  # only the performance profile
+ami tune apply --layer host         # only the instance-level settings
+ami tune rollback                   # restore the captured baseline (all layers)
+ami tune rollback --layer host      # undo just the host layer
+ami tune status                     # what is applied right now
 ----
 
-*Performance profile* covers TCP/BPF/ARP (`bbr`, `fq`, `somaxconn`), file
-capacity (`fs.file-max`, inotify), and `vm.swappiness`. It never touches
-firewall policy, panic policy, or disk schedulers. Values outside the policy
+`ami tune rollback` restores exactly what `ami tune apply` changed — a layer
+without a captured baseline is left untouched, and a drop-in written by
+`ami init` is kept, so init state survives a rollback. Tuning never touches
+firewall policy, panic policy, or disk schedulers; values outside the policy
 envelope are refused. On multi-homing/WireGuard nodes `rp_filter` is relaxed —
-the plan prints an explicit warning when that happens.
+the plan prints an explicit warning when that happens. (`ami tune platform`
+remains as a compat alias of `ami tune apply --layer host`.)
 
 == `ami gitops`
 
@@ -140,16 +190,16 @@ controllers (vendored and checksum-pinned), and the binding between them.
 
 [source,bash]
 ----
-sudo ami gitops bootstrap --node-ip <node-ip>
-sudo ami gitops bootstrap --dry-run
+sudo ami gitops apply --node-ip <node-ip>
+sudo ami gitops apply --dry-run
 sudo ami gitops status
 sudo ami gitops status --json
 ----
 
-Key flags: `--node-ip` (required for the default local provider), `--remote-url`
-(bind an existing Git remote instead of the local bare repository), `--branch`,
+Key flags: `--node-ip` (required for the default local provider), `--git`
+(remote URL of the Git repository instead of the local bare one), `--branch`,
 `--cluster-id`, `--no-wait` (do not wait for the root Kustomization),
-`--dry-run`, `--yes`.
+`--dry-run`, `--yes`. (`bootstrap` is accepted as an alias of `apply`.)
 
 * Idempotent: re-running converges and reports what already matches.
 * The private key is generated on the node and never leaves it; Flux gets
@@ -160,7 +210,8 @@ Key flags: `--node-ip` (required for the default local provider), `--remote-url`
 
 == `ami join-command`
 
-Print the full node-join command, including the cluster token.
+Compat alias of `ami join --print` — prints the full node-join command,
+including the cluster token.
 
 [source,bash]
 ----
@@ -180,13 +231,14 @@ Universal storage tiers for stateful workloads.
 ----
 sudo ami storage status
 sudo ami storage plan                          # Order/Improve guide, read-only
-sudo ami storage prepare --disk nvme2n1        # opt-in: dedicated LVM disk (tier s1)
+sudo ami storage apply --disk nvme2n1          # opt-in: dedicated LVM disk (tier s1)
 sudo ami storage rollback --vg amiterra-data
 ----
 
-`prepare` runs the full chain — LVM volume, filesystem, mount at the data root,
+`apply` runs the full chain — LVM volume, filesystem, mount at the data root,
 tier labels — and is destructive *to the named disk only*. It requires `--yes`
-or an interactive confirmation. `plan` is always safe.
+or an interactive confirmation. `plan` is always safe, and `rollback` accepts
+`--dry-run` to preview what would be removed.
 
 == `ami uninstall`
 
@@ -207,10 +259,9 @@ restored. Use `ami tune rollback` first if you only want to undo tuning.
 
 == `ami network`
 
-Network address lifecycle (Design Doc 0031 §7): addresses are re-diffable
-declared facts. The audit snapshot lives at `/var/lib/amiterra/network-state.yaml`;
-the source of truth is the applied configs (k3s config, Cilium
-`k8sServiceHost`, Flux remote).
+Network address lifecycle: addresses are re-diffable declared facts. The audit
+snapshot lives at `/var/lib/amiterra/network-state.yaml`; the source of truth
+is the applied configs (k3s config, Cilium `k8sServiceHost`, Flux remote).
 
 `ami network status`::
   Read-only diff of *live* facts (discovery + egress/IMDS probes) against the
@@ -218,7 +269,7 @@ the source of truth is the applied configs (k3s config, Cilium
   cert SANs / Cilium / Flux / join endpoint / external allowlists) and any
   snapshot-vs-config mismatch (manual edits). `--json` for machine output.
 
-`ami network refresh`::
+`ami network apply`::
   Explicit reconcile — no background magic. Idempotent steps in fixed order
   (k3s config → restart → cert SANs → Cilium host + rollout → Flux remote +
   known_hosts → join surface → WireGuard pins → edge trust → allowlists
@@ -231,7 +282,7 @@ the source of truth is the applied configs (k3s config, Cilium
   re-pins the Flux remote away from raw IPs.
 
 After an IP change, run `ami network status` first — it tells you exactly
-what broke and what `refresh` will (and will not) fix. Third-party
+what broke and what `apply` will (and will not) fix. Third-party
 allowlists are always a manual checklist: the platform never touches
 someone else's firewall.
 
@@ -251,7 +302,44 @@ the CLI only keeps a local cache.
 Topology commands (`ami topology validate|diff|apply`) use the cache by
 default; pass `--catalog <dir>` for a custom catalog.
 
-== `ami contracts` / `ami versions`
+== `ami topology` / `ami apply`
+
+The delivery pipeline for a `topology.yaml` (see
+xref:deploy-an-application.adoc[Deploy an Application]).
+
+`ami topology validate -f <file> [--json]`::
+  Check the topology against the passport catalog (same rules as the API
+  preview). Always safe.
+
+`ami topology diff -f <file> [--full] [--json]`::
+  Review the delivery bundle: catalog pins, compiled tree, `tree_hash`, and
+  drift against the fleet repository. Always safe.
+
+`ami topology apply -f <file> [--yes]`::
+  Deliver the topology through the signed intent channel: the agent verifies
+  the tree hash and commits to the fleet repository; Flux rolls it out.
+  `ami apply` is the same command kept as a shortcut.
+
+== `ami update`
+
+Self-update of the `ami` binary itself (not cluster components — those are
+pinned and changed through the platform). See
+xref:cli-update.adoc[Update & Rollback] for the full security model.
+
+`ami update`::
+  Install the latest release from the channel after signature and digest
+  verification.
+
+`ami update check`::
+  Report whether an update is available; change nothing.
+
+`ami update rollback`::
+  Return to the last known-good binary.
+
+`ami update --to <version>` / `--from <dir>`::
+  Install a specific version, or a local signed release directory (air-gap).
+
+== `ami contracts` / `ami version`
 
 Platform contract registry (see xref:contracts.adoc[Platform Contracts]) —
 what the platform *guarantees*, discoverable offline.
@@ -262,14 +350,28 @@ what the platform *guarantees*, discoverable offline.
   (`stable` / `experimental` / `internal`) and the enforcing source for each
   value. `--json` is the tooling form.
 
-`ami versions [--json]`::
+`ami version [--json]`::
   Pinned component versions — the exact constants the installer deploys
   (k3s, Cilium chart, Flux, cert-manager, AmiSpec schema) plus the CLI
-  version. Plan compatibility against these pins.
+  version. Plan compatibility against these pins. (`versions` is accepted as
+  an alias.)
 
 `ami doctor` also verifies contract invariants against the live host
 (StorageClass, data root, Cilium `k8sServiceHost`/`advertise-address`,
 PVC classes outside the registry).
+
+== `ami cluster` / `ami agent`
+
+Cluster agent channel: live cluster structure and agent state (see
+xref:agent-channel.adoc[Cluster Agent Channel]).
+
+`ami cluster status [--json]`::
+  Identity and role of the local agent, channel metrics, and the membership
+  view — the full map on the control-plane node, the cached view on workers.
+
+`ami agent debug on|off`::
+  Toggle debug traces of inter-agent interactions without restarting the
+  service. Traces never contain secrets.
 
 == Global conventions
 
