@@ -25,8 +25,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature};
 
-use super::identity::AgentRole;
-use super::pki::{self, PeerIdentity, RevocationList, hex_sha256, parse_peer_identity, pem_to_der};
+use super::pki::{PeerIdentity, RevocationList, hex_sha256, parse_peer_identity, pem_to_der};
 
 /// Crypto provider for all channel TLS (Ed25519 PKI, rustls default backend).
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
@@ -424,6 +423,7 @@ impl ServerCertVerifier for PinnedCaVerifier {
 mod tests {
     use super::*;
     use crate::cluster::identity::AgentRole;
+    use crate::cluster::pki;
     use crate::cluster::pki::{ClusterCa, NodeCertRequest, generate_node_key_and_csr};
     use rustls::pki_types::IpAddr;
     use std::net::{Ipv4Addr, SocketAddr};

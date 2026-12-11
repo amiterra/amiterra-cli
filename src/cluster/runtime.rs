@@ -129,6 +129,7 @@ pub async fn run_worker_channel(
     debug: DebugSwitch,
     interval: Duration,
 ) {
+    use crate::cluster::transport::{ChannelTransport, QoS};
     let mut worker = Worker::new(id.clone(), crate::cluster::cli::state_dir().join("membership.bin"));
     worker.load_cache();
     worker.mark_joined();
@@ -140,52 +141,110 @@ pub async fn run_worker_channel(
         worker.boot_epoch(),
         0,
     ));
-    let mut tick = tokio::time::interval(interval);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let host = endpoint_host(&id.collector_endpoint).to_owned();
+    let mut backoff = crate::cluster::zenoh_transport::ReconnectPolicy::new(
+        Duration::from_secs(5),
+        Duration::from_secs(60),
+    );
     loop {
-        tick.tick().await;
-        let debug_on = crate::cluster::cli::debug_enabled();
-        if debug_on {
-            debug.enable();
-        } else {
-            debug.disable();
-        }
-        // Without a live transport, persist heartbeat state locally so
-        // `ami cluster status` works offline (Q5).
-        match worker.heartbeat() {
-            Ok(env) => {
-                debug.log(&crate::cluster::diag::trace_interaction(
-                    "->",
-                    "heartbeat",
-                    &env.cluster_id,
-                    &env.agent_id,
-                    env.epoch,
-                    env.seq,
-                ));
+        // R14: connect with backoff + jitter; the channel never floods.
+        let transport = match crate::cluster::zenoh_transport::ZenohTransport::client(
+            &host,
+            Path::new(crate::cluster::pki::CLUSTER_STATE_DIR),
+        )
+        .await
+        {
+            Ok(t) => {
+                backoff.reset();
+                t
             }
-            Err(e) => debug.log(&format!("heartbeat skipped: {e}")),
+            Err(e) => {
+                tracing::warn!("channel connect to {host} failed: {e:#}");
+                tokio::time::sleep(backoff.next_delay()).await;
+                continue;
+            }
+        };
+        let mut sub = transport
+            .subscribe(&crate::cluster::collector::membership_key(&id.cluster_id))
+            .await
+            .ok();
+
+        let mut tick = tokio::time::interval(interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    if crate::cluster::cli::debug_enabled() {
+                        debug.enable();
+                    } else {
+                        debug.disable();
+                    }
+                    match worker.send_heartbeat(&transport).await {
+                        Ok(()) => {
+                            debug.log(&crate::cluster::diag::trace_interaction(
+                                "->",
+                                "heartbeat",
+                                &id.cluster_id,
+                                &id.agent_id,
+                                worker.boot_epoch(),
+                                0,
+                            ));
+                        }
+                        Err(e) => {
+                            // Transport lost: fall through to the reconnect loop.
+                            tracing::warn!("heartbeat publish failed: {e}; reconnecting");
+                            break;
+                        }
+                    }
+                    persist_status(
+                        worker.identity(),
+                        match worker.state() {
+                            crate::cluster::worker::WorkerState::Pending => "pending",
+                            crate::cluster::worker::WorkerState::ActiveOnline => "active_online",
+                            crate::cluster::worker::WorkerState::ActiveOffline => "active_offline",
+                        },
+                        worker.boot_epoch(),
+                        0,
+                        debug.enabled(),
+                        worker.membership().cloned(),
+                        worker.metrics.clone(),
+                    );
+                }
+                ev = recv_event(&mut sub) => {
+                    if let Some(crate::cluster::transport::ChannelEvent::Message(env)) = ev {
+                        if let Err(e) = worker.handle_inbound(&env) {
+                            debug.log(&format!("inbound rejected: {e}"));
+                        }
+                    }
+                }
+            }
         }
-        persist_status(
-            worker.identity(),
-            match worker.state() {
-                crate::cluster::worker::WorkerState::Pending => "pending",
-                crate::cluster::worker::WorkerState::ActiveOnline => "active_online",
-                crate::cluster::worker::WorkerState::ActiveOffline => "active_offline",
-            },
-            worker.boot_epoch(),
-            0,
-            debug.enabled(),
-            worker.membership().cloned(),
-            worker.metrics.clone(),
-        );
     }
 }
 
-/// Collector-side runtime (0038 §6.2): owns membership, persists status for
-/// `ami cluster status` (R19). Heartbeat intake arrives via transport in
-/// production; here we keep the loop responsive and cache-safe.
+/// Extract the host part of `tls://host:port` identity endpoints.
+fn endpoint_host(endpoint: &str) -> &str {
+    let rest = endpoint
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(endpoint);
+    rest.split(':').next().unwrap_or(rest)
+}
+
+/// Await the next subscription event (None when no subscription).
+async fn recv_event(
+    sub: &mut Option<crate::cluster::transport::TransportSubscription>,
+) -> Option<crate::cluster::transport::ChannelEvent> {
+    match sub {
+        Some(s) => s.rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, interval: Duration) {
     use crate::cluster::collector::Collector;
+    use crate::cluster::transport::{ChannelTransport, QoS};
     let mut collector = Collector::new(id.clone(), now_epoch());
 
     // Join-time enrollment endpoint (Design 0038 §2.2 bootstrap-flow):
@@ -220,37 +279,73 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
         }
     }
 
-    // Self is always present; workers arrive via join facts / heartbeats.
+    // Real transport (R11): Zenoh router with mTLS links.
+    let transport = match crate::cluster::zenoh_transport::ZenohTransport::router(Path::new(
+        crate::cluster::pki::CLUSTER_STATE_DIR,
+    ))
+    .await
+    {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::error!("channel transport unavailable: {e:#}; collector loop runs offline");
+            return;
+        }
+    };
+    let mut sub = transport
+        .subscribe(&crate::cluster::collector::heartbeat_prefix(&id.cluster_id))
+        .await
+        .ok();
+
     let mut tick = tokio::time::interval(interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tick.tick().await;
-        if crate::cluster::cli::debug_enabled() {
-            debug.enable();
-        } else {
-            debug.disable();
+        tokio::select! {
+            _ = tick.tick() => {
+                if crate::cluster::cli::debug_enabled() {
+                    debug.enable();
+                } else {
+                    debug.disable();
+                }
+                if let Some(env) = collector.tick(std::time::Instant::now()) {
+                    debug.log(&crate::cluster::diag::trace_interaction(
+                        "->",
+                        "membership",
+                        &env.cluster_id,
+                        &env.agent_id,
+                        env.epoch,
+                        env.seq,
+                    ));
+                    let key = crate::cluster::collector::membership_key(&id.cluster_id);
+                    if let Err(e) = transport.publish(&key, env, QoS::Reliable).await {
+                        tracing::warn!("membership publish failed: {e}");
+                    }
+                }
+                persist_status(
+                    collector.identity(),
+                    "active_online",
+                    collector.membership().epoch,
+                    collector.membership().seq,
+                    debug.enabled(),
+                    Some(collector.status_view()),
+                    collector.metrics.clone(),
+                );
+            }
+            ev = recv_event(&mut sub) => {
+                if let Some(crate::cluster::transport::ChannelEvent::Message(env)) = ev {
+                    debug.log(&crate::cluster::diag::trace_interaction(
+                        "<-",
+                        "inbound",
+                        &env.cluster_id,
+                        &env.agent_id,
+                        env.epoch,
+                        env.seq,
+                    ));
+                    let _ = collector.handle_inbound(&env);
+                }
+            }
         }
-        let _ = collector.tick(std::time::Instant::now());
-        debug.log(&crate::cluster::diag::trace_interaction(
-            "->",
-            "membership",
-            &id.cluster_id,
-            &id.agent_id,
-            0,
-            0,
-        ));
-        persist_status(
-            collector.identity(),
-            "active_online",
-            collector.membership().epoch,
-            collector.membership().seq,
-            debug.enabled(),
-            Some(collector.status_view()),
-            collector.metrics.clone(),
-        );
     }
 }
-
 fn now_epoch() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

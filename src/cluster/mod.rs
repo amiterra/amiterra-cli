@@ -17,6 +17,7 @@ pub mod codec;
 pub mod collector;
 pub mod diag;
 pub mod envelope;
+pub mod fbs_wire;
 pub mod guard;
 pub mod identity;
 pub mod membership;
@@ -25,6 +26,7 @@ pub mod tls;
 pub mod transport;
 pub mod runtime;
 pub mod worker;
+pub mod zenoh_transport;
 
 pub use envelope::{Envelope, EnvelopeKind, SchemaVersion};
 pub use identity::{AgentRole, ClusterIdentity};

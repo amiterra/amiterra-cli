@@ -91,15 +91,16 @@ impl ::flatbuffers::SimpleToVerifyInSlice for AgentRole {}
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 pub const ENUM_MIN_MESSAGE_KIND: u8 = 0;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
-pub const ENUM_MAX_MESSAGE_KIND: u8 = 4;
+pub const ENUM_MAX_MESSAGE_KIND: u8 = 5;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 #[allow(non_camel_case_types)]
-pub const ENUM_VALUES_MESSAGE_KIND: [MessageKind; 5] = [
+pub const ENUM_VALUES_MESSAGE_KIND: [MessageKind; 6] = [
   MessageKind::Heartbeat,
   MessageKind::Membership,
   MessageKind::Command,
   MessageKind::CommandResult,
   MessageKind::Diag,
+  MessageKind::Leave,
 ];
 
 /// Message class; selects the payload FlatBuffer (0038 §4.2).
@@ -113,15 +114,17 @@ impl MessageKind {
   pub const Command: Self = Self(2);
   pub const CommandResult: Self = Self(3);
   pub const Diag: Self = Self(4);
+  pub const Leave: Self = Self(5);
 
   pub const ENUM_MIN: u8 = 0;
-  pub const ENUM_MAX: u8 = 4;
+  pub const ENUM_MAX: u8 = 5;
   pub const ENUM_VALUES: &'static [Self] = &[
     Self::Heartbeat,
     Self::Membership,
     Self::Command,
     Self::CommandResult,
     Self::Diag,
+    Self::Leave,
   ];
   /// Returns the variant's name or "" if unknown.
   pub fn variant_name(self) -> Option<&'static str> {
@@ -131,6 +134,7 @@ impl MessageKind {
       Self::Command => Some("Command"),
       Self::CommandResult => Some("CommandResult"),
       Self::Diag => Some("Diag"),
+      Self::Leave => Some("Leave"),
       _ => None,
     }
   }

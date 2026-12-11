@@ -61,6 +61,16 @@ pub struct TransportSubscription {
     _close: Option<Box<dyn FnOnce() + Send>>,
 }
 
+impl TransportSubscription {
+    /// Build a subscription handle; `close` runs on drop (undeclare/abort).
+    pub fn new(
+        rx: tokio::sync::mpsc::Receiver<ChannelEvent>,
+        close: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Self {
+        Self { rx, _close: close }
+    }
+}
+
 /// In-memory transport for tests: a tiny key-value bus with prefix matching.
 #[derive(Default)]
 pub struct MockTransport {

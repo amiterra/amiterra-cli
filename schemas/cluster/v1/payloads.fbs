@@ -19,12 +19,15 @@ table AgentInfoFB {
   // Expiry of the agent's channel certificate (0038 §2.2).
   cert_not_after_utc: uint64;
   addr: string;
+  // Presence state (recent | unreachable | left) — R7/R8 structure snapshot.
+  presence: string;
 }
 
 /// Cluster structure snapshot (R7/R8).
 table ClusterMembershipFB {
   agents: [AgentInfoFB];
   collector_agent_id: string;
+  collector_addr: string;
   epoch: uint64;
   seq: uint64;
   updated_at_utc: uint64;

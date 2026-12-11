@@ -24,7 +24,7 @@ use super::pki::{
     self, ClusterCa, IssuedNodeCert, NodeCertRequest, generate_node_key_and_csr, parse_peer_identity,
     pem_to_der, validate_identity,
 };
-use super::tls::{bootstrap_client_config, bootstrap_server_config, parse_cert_chain};
+use super::tls::{bootstrap_client_config, bootstrap_server_config};
 use crate::bootstrap_generated as fbs;
 use crate::envelope_generated::{AgentRole as FbsAgentRole, SchemaVersion as FbsSchemaVersion};
 

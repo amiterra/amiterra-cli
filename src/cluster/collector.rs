@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::cluster::codec::{encode_payload, envelope, MembershipPayload};
+use crate::cluster::codec::envelope;
 use crate::cluster::envelope::{AntiReplay, Envelope, EnvelopeKind};
 use crate::cluster::guard::ChannelMetrics;
 use crate::cluster::identity::ClusterIdentity;
@@ -19,6 +19,11 @@ pub fn heartbeat_key(cluster_id: &str, agent_id: &str) -> String {
 
 pub fn membership_key(cluster_id: &str) -> String {
     format!("internal/{cluster_id}/membership")
+}
+
+/// Subscription prefix covering every agent heartbeat (and its `leave`).
+pub fn heartbeat_prefix(cluster_id: &str) -> String {
+    format!("internal/{cluster_id}/agent/*/heartbeat")
 }
 
 /// State of one member as tracked by the collector.
@@ -174,16 +179,8 @@ impl Collector {
         snapshot.epoch = self.epoch;
         snapshot.seq = next_seq;
         snapshot.updated_at_utc = now_ms();
-        let payload = match encode_payload(&MembershipPayload {
-            membership: snapshot.clone(),
-        }) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::error!("membership encode failed: {e} — skip publish");
-                self.seq = self.seq.saturating_sub(1);
-                return None;
-            }
-        };
+        // FlatBuffers on the wire (R11); ordering truth stays in the envelope.
+        let payload = crate::cluster::fbs_wire::encode_membership(&snapshot);
         self.membership.epoch = snapshot.epoch;
         self.membership.seq = snapshot.seq;
         self.membership.updated_at_utc = snapshot.updated_at_utc;

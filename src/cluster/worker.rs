@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::cluster::codec::{decode_payload, encode_payload, envelope, MembershipPayload};
+use crate::cluster::codec::envelope;
 use crate::cluster::envelope::{AntiReplay, Envelope, EnvelopeKind};
 use crate::cluster::guard::{ChannelMetrics, RssWatch};
 use crate::cluster::identity::ClusterIdentity;
@@ -104,11 +104,10 @@ impl Worker {
             return Err("pending: join not finished".into());
         }
         self.seq += 1;
-        let payload = encode_payload(&HeartbeatPayload {
+        let payload = crate::cluster::fbs_wire::encode_heartbeat(&crate::cluster::fbs_wire::HeartbeatWire {
             status: "ok".into(),
             uptime_s: self.uptime_s(),
-        })
-        .map_err(|e| e.to_string())?;
+        });
         Ok(envelope(
             EnvelopeKind::Heartbeat,
             &self.id,
@@ -171,9 +170,11 @@ impl Worker {
         }
         self.metrics.msgs_received += 1;
         if env.kind == EnvelopeKind::Membership {
-            let pl: MembershipPayload =
-                decode_payload(&env.payload).map_err(|e| e.to_string())?;
-            self.membership = Some(pl.membership);
+            let mut m = crate::cluster::fbs_wire::decode_membership(&env.payload)
+                .map_err(|e| e.to_string())?;
+            // The wire snapshot carries structure; the envelope carries identity.
+            m.cluster_id = env.cluster_id.clone();
+            self.membership = Some(m);
             if let Some(m) = self.membership.as_ref()
                 && let Err(e) = self.cache.save(m)
             {
@@ -303,10 +304,7 @@ mod tests {
         let mut w = worker();
         let mut m = ClusterMembership::new("c1", "n1");
         m.seq = 3;
-        let payload = encode_payload(&MembershipPayload {
-            membership: m.clone(),
-        })
-        .unwrap();
+        let payload = crate::cluster::fbs_wire::encode_membership(&m);
         let env = envelope(
             EnvelopeKind::Membership,
             &ClusterIdentity::collector("c1", "n1", "e"),

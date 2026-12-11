@@ -141,6 +141,7 @@ impl<'a> AgentInfoFB<'a> {
   pub const VT_SCHEMA_MINOR: ::flatbuffers::VOffsetT = 10;
   pub const VT_CERT_NOT_AFTER_UTC: ::flatbuffers::VOffsetT = 12;
   pub const VT_ADDR: ::flatbuffers::VOffsetT = 14;
+  pub const VT_PRESENCE: ::flatbuffers::VOffsetT = 16;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -153,6 +154,7 @@ impl<'a> AgentInfoFB<'a> {
   ) -> ::flatbuffers::WIPOffset<AgentInfoFB<'bldr>> {
     let mut builder = AgentInfoFBBuilder::new(_fbb);
     builder.add_cert_not_after_utc(args.cert_not_after_utc);
+    if let Some(x) = args.presence { builder.add_presence(x); }
     if let Some(x) = args.addr { builder.add_addr(x); }
     if let Some(x) = args.agent_id { builder.add_agent_id(x); }
     builder.add_schema_minor(args.schema_minor);
@@ -204,6 +206,13 @@ impl<'a> AgentInfoFB<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(AgentInfoFB::VT_ADDR, None)}
   }
+  #[inline]
+  pub fn presence(&self) -> Option<&'a str> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(AgentInfoFB::VT_PRESENCE, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for AgentInfoFB<'_> {
@@ -218,6 +227,7 @@ impl ::flatbuffers::Verifiable for AgentInfoFB<'_> {
      .visit_field::<u16>("schema_minor", Self::VT_SCHEMA_MINOR, false)?
      .visit_field::<u64>("cert_not_after_utc", Self::VT_CERT_NOT_AFTER_UTC, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("addr", Self::VT_ADDR, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("presence", Self::VT_PRESENCE, false)?
      .finish();
     Ok(())
   }
@@ -229,6 +239,7 @@ pub struct AgentInfoFBArgs<'a> {
     pub schema_minor: u16,
     pub cert_not_after_utc: u64,
     pub addr: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub presence: Option<::flatbuffers::WIPOffset<&'a str>>,
 }
 impl<'a> Default for AgentInfoFBArgs<'a> {
   #[inline]
@@ -240,6 +251,7 @@ impl<'a> Default for AgentInfoFBArgs<'a> {
       schema_minor: 0,
       cert_not_after_utc: 0,
       addr: None,
+      presence: None,
     }
   }
 }
@@ -274,6 +286,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> AgentInfoFBBuilder<'a, 'b, A>
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(AgentInfoFB::VT_ADDR, addr);
   }
   #[inline]
+  pub fn add_presence(&mut self, presence: ::flatbuffers::WIPOffset<&'b  str>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(AgentInfoFB::VT_PRESENCE, presence);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> AgentInfoFBBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     AgentInfoFBBuilder {
@@ -297,6 +313,7 @@ impl ::core::fmt::Debug for AgentInfoFB<'_> {
       ds.field("schema_minor", &self.schema_minor());
       ds.field("cert_not_after_utc", &self.cert_not_after_utc());
       ds.field("addr", &self.addr());
+      ds.field("presence", &self.presence());
       ds.finish()
   }
 }
@@ -319,9 +336,10 @@ impl<'a> ::flatbuffers::Follow<'a> for ClusterMembershipFB<'a> {
 impl<'a> ClusterMembershipFB<'a> {
   pub const VT_AGENTS: ::flatbuffers::VOffsetT = 4;
   pub const VT_COLLECTOR_AGENT_ID: ::flatbuffers::VOffsetT = 6;
-  pub const VT_EPOCH: ::flatbuffers::VOffsetT = 8;
-  pub const VT_SEQ: ::flatbuffers::VOffsetT = 10;
-  pub const VT_UPDATED_AT_UTC: ::flatbuffers::VOffsetT = 12;
+  pub const VT_COLLECTOR_ADDR: ::flatbuffers::VOffsetT = 8;
+  pub const VT_EPOCH: ::flatbuffers::VOffsetT = 10;
+  pub const VT_SEQ: ::flatbuffers::VOffsetT = 12;
+  pub const VT_UPDATED_AT_UTC: ::flatbuffers::VOffsetT = 14;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -336,6 +354,7 @@ impl<'a> ClusterMembershipFB<'a> {
     builder.add_updated_at_utc(args.updated_at_utc);
     builder.add_seq(args.seq);
     builder.add_epoch(args.epoch);
+    if let Some(x) = args.collector_addr { builder.add_collector_addr(x); }
     if let Some(x) = args.collector_agent_id { builder.add_collector_agent_id(x); }
     if let Some(x) = args.agents { builder.add_agents(x); }
     builder.finish()
@@ -355,6 +374,13 @@ impl<'a> ClusterMembershipFB<'a> {
     // Created from valid Table for this object
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(ClusterMembershipFB::VT_COLLECTOR_AGENT_ID, None)}
+  }
+  #[inline]
+  pub fn collector_addr(&self) -> Option<&'a str> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(ClusterMembershipFB::VT_COLLECTOR_ADDR, None)}
   }
   #[inline]
   pub fn epoch(&self) -> u64 {
@@ -387,6 +413,7 @@ impl ::flatbuffers::Verifiable for ClusterMembershipFB<'_> {
     v.visit_table(pos)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<AgentInfoFB>>>>("agents", Self::VT_AGENTS, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("collector_agent_id", Self::VT_COLLECTOR_AGENT_ID, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("collector_addr", Self::VT_COLLECTOR_ADDR, false)?
      .visit_field::<u64>("epoch", Self::VT_EPOCH, false)?
      .visit_field::<u64>("seq", Self::VT_SEQ, false)?
      .visit_field::<u64>("updated_at_utc", Self::VT_UPDATED_AT_UTC, false)?
@@ -397,6 +424,7 @@ impl ::flatbuffers::Verifiable for ClusterMembershipFB<'_> {
 pub struct ClusterMembershipFBArgs<'a> {
     pub agents: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<AgentInfoFB<'a>>>>>,
     pub collector_agent_id: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub collector_addr: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub epoch: u64,
     pub seq: u64,
     pub updated_at_utc: u64,
@@ -407,6 +435,7 @@ impl<'a> Default for ClusterMembershipFBArgs<'a> {
     ClusterMembershipFBArgs {
       agents: None,
       collector_agent_id: None,
+      collector_addr: None,
       epoch: 0,
       seq: 0,
       updated_at_utc: 0,
@@ -426,6 +455,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ClusterMembershipFBBuilder<'a
   #[inline]
   pub fn add_collector_agent_id(&mut self, collector_agent_id: ::flatbuffers::WIPOffset<&'b  str>) {
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(ClusterMembershipFB::VT_COLLECTOR_AGENT_ID, collector_agent_id);
+  }
+  #[inline]
+  pub fn add_collector_addr(&mut self, collector_addr: ::flatbuffers::WIPOffset<&'b  str>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(ClusterMembershipFB::VT_COLLECTOR_ADDR, collector_addr);
   }
   #[inline]
   pub fn add_epoch(&mut self, epoch: u64) {
@@ -459,6 +492,7 @@ impl ::core::fmt::Debug for ClusterMembershipFB<'_> {
     let mut ds = f.debug_struct("ClusterMembershipFB");
       ds.field("agents", &self.agents());
       ds.field("collector_agent_id", &self.collector_agent_id());
+      ds.field("collector_addr", &self.collector_addr());
       ds.field("epoch", &self.epoch());
       ds.field("seq", &self.seq());
       ds.field("updated_at_utc", &self.updated_at_utc());

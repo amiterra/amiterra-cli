@@ -75,6 +75,9 @@ time = "0.3.55"
 # Constant-time comparison for join-token verification (R22/R5).
 subtle = "2.6.1"
 
+# Agent channel transport (Design 0037 R11): Zenoh mesh, TLS links.
+zenoh = "1.10.2"
+
 # Release integrity (Design Doc 0036): signatures, keyset, update store
 ed25519-dalek = { version = "2", features = ["std"] }
 

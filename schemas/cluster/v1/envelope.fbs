@@ -25,6 +25,7 @@ enum MessageKind : uint8 {
   Command = 2,
   CommandResult = 3,
   Diag = 4,
+  Leave = 5,
 }
 
 table Envelope {
