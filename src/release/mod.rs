@@ -12,6 +12,7 @@ pub mod channel_trust;
 pub mod cli;
 pub mod keyset;
 pub mod manifest;
+pub mod transparency;
 pub mod runtime_poller;
 pub mod signing;
 pub mod runtime_release;

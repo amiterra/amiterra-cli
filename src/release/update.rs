@@ -174,6 +174,17 @@ fn install_from_dir_inner(
             // V2 semantics: known-good = the healthy version we just left
             // (rollback target = undo this update). First install promotes itself.
             let previous = store.current.clone();
+            // TUF-lite: keep the accepted sequence (rollback protection) and
+            // append to the transparency log (TD 0012 п.1/п.3).
+            if let Some(seq) = manifest.sequence {
+                store.record_sequence(seq);
+            }
+            let _ = crate::release::transparency::record_release(
+                &paths.state_dir.join("transparency.log"),
+                &manifest.version,
+                manifest.sequence,
+                &digest,
+            );
             store.commit(&manifest.version, &digest, &now_rfc3339());
             match previous {
                 Some(prev) => {
