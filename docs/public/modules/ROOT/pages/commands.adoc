@@ -96,7 +96,10 @@ ami join --print worker --json
 `--print` takes an optional role — `all` (default), `worker`, or
 `control-plane` (short forms `w` and `cp` are accepted too). It only prints a
 command for another node and never changes this host. `ami join-command` is a
-compat alias of `ami join --print`. Supports the same feature flags as `init`
+compat alias of `ami join --print`. The printed command embeds
+`--channel-ca-sha256` (the cluster channel CA fingerprint) so the joining node
+enrolls its channel identity automatically; without it the node joins k3s but
+stays out of the agent channel. Supports the same feature flags as `init`
 (`--all-features`, `--storage-disk`, `--tune-apply`, `--gitops-bootstrap`) plus
 `--node-ip`, `--node-external-ip`, `--tls-san`, `--dry-run`. GitOps bootstrap is
 cluster-scoped and is skipped with a warning on join nodes.

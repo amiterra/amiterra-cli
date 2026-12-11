@@ -94,7 +94,15 @@ an explicit flag (`--tune-apply`, `--gitops-bootstrap`, `--storage-disk`), or
 |Secret |Handling
 
 |Cluster join token
-|Stored root-only; revealed only by `ami join --print`; never in logs or status
+|Stored root-only; revealed only by `ami join --print`; never in logs or
+status. `--token` accepts a file path so the token stays out of the process
+list (`ps`); the interactive prompt does not echo; debug output redacts it.
+
+|Cluster channel CA and node certificates
+|A dedicated cluster CA (separate from k3s) issues short-lived per-node
+certificates bound to `(cluster_id, agent_id, role)`; private keys never
+leave their node. The channel speaks mTLS only; join-time enrollment runs
+over a pinned TLS session (`--channel-ca-sha256`).
 
 |GitOps deploy key (private)
 |Generated on node (ed25519), mode `0600`, never transmitted; public key
