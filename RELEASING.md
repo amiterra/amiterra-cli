@@ -218,3 +218,25 @@ publishable only when the two builds match. Signing keys never enter the
 build job: the customer binary links verification only (`amiterra`), while
 signing lives in the separate `amiterra-release` tool (SLSA L3 intent — the
 build job cannot see signing keys).
+
+
+== Air-gapped updates and DR (TD 0012)
+
+`ami update apply --from <bundle>` installs offline from a verified local
+bundle — a release directory **or** a `.tar`/`.tar.gz`/`.tgz` archive
+(`scripts/verify-rebuild.sh` output is packed as-is). Everything is checked
+against the embedded keyset and the TUF-lite freshness rules (expiry +
+monotonic sequence) before any binary is touched; accepted releases are
+appended to the transparency log. Recovery without CDN:
+
+. On a connected machine: download the release bundle for the target version.
+. Copy it to the host (USB/SCP — no CDN needed there).
+. `sudo ami update apply --from /path/to/bundle --yes`.
+. `sudo ami update rollback` remains the DR escape hatch to known-good.
+
+=== A0.1 release drill (typical VPS)
+
+. Install the shipped binary; run `ami doctor` and `ami update check`.
+. `sudo ami update apply --from <bundle> --yes` on a clean VPS; verify `ami version`.
+. `sudo ami update rollback`; verify the previous version is active again.
+. Record the two digests and the transparency log entry in the release journal.

@@ -101,6 +101,44 @@ pub fn install_from_dir_only(
     )
 }
 
+/// Accept a release bundle as a directory or a tarball (`.tar`, `.tar.gz`,
+/// `.tgz`) — the air-gapped / DR path (TD 0012 п.6). Tarballs are extracted
+/// to a temporary directory whose lifetime is the caller's install call.
+pub fn materialize_bundle(from: &Path) -> Result<std::path::PathBuf> {
+    if from.is_dir() {
+        return Ok(from.to_path_buf());
+    }
+    if !from.is_file() {
+        bail!("bundle not found: {}", from.display());
+    }
+    let tmp = tempfile::tempdir().context("create bundle extract dir")?;
+    let out = tmp.path().to_path_buf();
+    let status = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(from)
+        .arg("-C")
+        .arg(&out)
+        .status()
+        .context("run tar (air-gapped bundle extraction)")?;
+    if !status.success() {
+        bail!("tar failed to extract {}", from.display());
+    }
+    // The extracted tree must itself be a verified release directory.
+    std::mem::forget(tmp); // keep the directory until process exit (install reads it)
+    Ok(out)
+}
+
+/// TUF-lite freshness gate for every install path (TD 0012 п.1): the manifest
+/// must be unexpired and must advance the stored sequence.
+fn check_install_freshness(
+    manifest: &crate::release::manifest::ReleaseManifest,
+    store: &UpdateStore,
+) -> Result<()> {
+    manifest
+        .check_freshness(now_utc_ms(), store.last_sequence)
+        .map_err(|e| anyhow::anyhow!(e))
+}
+
 fn install_from_dir_inner(
     keyset: &VendorKeyset,
     release_dir: &Path,
@@ -174,6 +212,7 @@ fn install_from_dir_inner(
             // V2 semantics: known-good = the healthy version we just left
             // (rollback target = undo this update). First install promotes itself.
             let previous = store.current.clone();
+            check_install_freshness(&manifest, &store)?;
             // TUF-lite: keep the accepted sequence (rollback protection) and
             // append to the transparency log (TD 0012 п.1/п.3).
             if let Some(seq) = manifest.sequence {
@@ -535,6 +574,31 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn materialize_bundle_accepts_dirs_and_tarballs() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle_dir = dir.path().join("bundle");
+        std::fs::create_dir_all(&bundle_dir).unwrap();
+        std::fs::write(bundle_dir.join("x"), "x").unwrap();
+        assert_eq!(
+            materialize_bundle(&bundle_dir).unwrap(),
+            bundle_dir.as_path()
+        );
+
+        let tarball = dir.path().join("bundle.tar.gz");
+        let status = std::process::Command::new("tar")
+            .args(["-czf"])
+            .arg(&tarball)
+            .arg("-C")
+            .arg(dir.path())
+            .arg("bundle")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let extracted = materialize_bundle(&tarball).unwrap();
+        assert!(extracted.join("bundle/x").exists() || extracted.join("x").exists());
+    }
+
     fn install_from_verified_dir_and_rollback() {
         let sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
         let ks = test_keyset(&sk);
