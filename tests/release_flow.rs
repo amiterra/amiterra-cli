@@ -62,6 +62,8 @@ fn write_signed_release(dir: &Path, sk: &ed25519_dalek::SigningKey, version: &st
         files: vec![],
         prev_version: None,
         yanked: false,
+            expires_at_utc: None,
+            sequence: None,
     };
     let mbytes = serde_json::to_vec(&manifest).unwrap();
     std::fs::write(dir.join("release-manifest.json"), &mbytes).unwrap();

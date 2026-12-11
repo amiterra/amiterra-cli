@@ -25,6 +25,40 @@ pub struct ReleaseManifest {
     pub prev_version: Option<String>,
     #[serde(default)]
     pub yanked: bool,
+    /// TUF-lite freshness (TD 0012 п.1): manifest expiry, unix ms UTC.
+    /// `None` = no expiry (only for legacy manifests).
+    #[serde(default)]
+    pub expires_at_utc: Option<u64>,
+    /// TUF-lite monotonicity (TD 0012 п.1): strictly increasing release
+    /// sequence per channel. `None` = legacy manifest without a sequence.
+    #[serde(default)]
+    pub sequence: Option<u64>,
+}
+
+impl ReleaseManifest {
+    /// TUF-lite checks: the manifest must be unexpired and must advance the
+    /// channel sequence (rollback protection).
+    pub fn check_freshness(
+        &self,
+        now_utc_ms: u64,
+        last_sequence: Option<u64>,
+    ) -> Result<(), String> {
+        if let Some(exp) = self.expires_at_utc
+            && now_utc_ms > exp
+        {
+            return Err(format!(
+                "release manifest expired at {exp} (now {now_utc_ms})"
+            ));
+        }
+        if let (Some(seq), Some(last)) = (self.sequence, last_sequence)
+            && seq <= last
+        {
+            return Err(format!(
+                "release sequence {seq} does not advance past {last} (rollback rejected)"
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -100,6 +134,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn freshness_rejects_expired_and_rollback() {
+        let mut m = ReleaseManifest {
+            schema: "1.0".into(),
+            product: "amiterra-cli".into(),
+            version: "v0.2.0".into(),
+            channel: "stable".into(),
+            released_at: "2026-12-03T00:00:00Z".into(),
+            crypto: CryptoProfile::hybrid(),
+            min_cli_config_schema: None,
+            artifacts: vec![],
+            files: vec![],
+            prev_version: None,
+            yanked: false,
+            expires_at_utc: Some(1_000),
+            sequence: Some(5),
+        };
+        // Expired.
+        assert!(m.check_freshness(2_000, None).is_err());
+        // Fresh + advancing.
+        assert!(m.check_freshness(500, Some(4)).is_ok());
+        // Rollback: sequence must strictly advance.
+        assert!(m.check_freshness(500, Some(5)).is_err());
+        assert!(m.check_freshness(500, Some(6)).is_err());
+        // Legacy manifests (no expiry/sequence) keep verifying.
+        m.expires_at_utc = None;
+        m.sequence = None;
+        assert!(m.check_freshness(u64::MAX, Some(u64::MAX)).is_ok());
+    }
+
+    #[test]
     fn manifest_roundtrip() {
         let m = ReleaseManifest {
             schema: MANIFEST_SCHEMA.into(),
@@ -119,6 +183,8 @@ mod tests {
             files: vec![],
             prev_version: None,
             yanked: false,
+            expires_at_utc: None,
+            sequence: None,
         };
         let s = serde_json::to_string(&m).unwrap();
         let back = parse_manifest(s.as_bytes()).unwrap();

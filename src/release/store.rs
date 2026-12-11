@@ -13,6 +13,10 @@ pub const STORE_SCHEMA: &str = "amiterra.update.store/v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdateStore {
+    /// Highest release sequence accepted on this host (TUF-lite rollback
+    /// protection, TD 0012 п.1).
+    #[serde(default)]
+    pub last_sequence: Option<u64>,
     pub schema: String,
     pub current: Option<Installed>,
     pub known_good: Option<Installed>,
@@ -46,11 +50,17 @@ impl Default for UpdateStore {
             known_good: None,
             history: vec![],
             keyset_fingerprint: None,
+            last_sequence: None,
         }
     }
 }
 
 impl UpdateStore {
+    /// Record an accepted release sequence (monotonic maximum, TUF-lite).
+    pub fn record_sequence(&mut self, seq: u64) {
+        self.last_sequence = Some(self.last_sequence.map_or(seq, |p| p.max(seq)));
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         if !path.exists() {
             return Ok(Self::default());

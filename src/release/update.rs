@@ -395,6 +395,29 @@ pub fn verify_only(keyset: &VendorKeyset, dir: &Path) -> Result<ReleaseManifest>
     verify_release_dir(keyset, dir).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+/// Verify + TUF-lite freshness/monotonicity against the last accepted
+/// sequence (TD 0012 п.1).
+pub fn verify_only_fresh(
+    keyset: &VendorKeyset,
+    dir: &Path,
+    now_utc_ms: u64,
+    last_sequence: Option<u64>,
+) -> Result<ReleaseManifest> {
+    let manifest = verify_only(keyset, dir)?;
+    manifest
+        .check_freshness(now_utc_ms, last_sequence)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    Ok(manifest)
+}
+
+/// Unix ms UTC of now (freshness clock).
+pub fn now_utc_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// Build a signed digest string for a file (sign helper, used by release tool).
 pub fn signed_field(file_bytes: &[u8]) -> String {
     format!("sha256:{}", sha256_hex(file_bytes))
@@ -477,6 +500,8 @@ mod tests {
             files: vec![],
             prev_version: None,
             yanked: false,
+            expires_at_utc: None,
+            sequence: None,
         };
         let mbytes = serde_json::to_vec(&manifest).unwrap();
         std::fs::write(dir.join("release-manifest.json"), &mbytes).unwrap();
@@ -575,6 +600,8 @@ mod tests {
             }],
             prev_version: None,
             yanked: false,
+            expires_at_utc: None,
+            sequence: None,
         };
         assert!(plan_from_manifest(&m, "linux", "x86_64", Some("v1.0.0"), "https://x/dist/v1.0.0")
             .unwrap()
