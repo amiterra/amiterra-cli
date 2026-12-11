@@ -1,6 +1,5 @@
-# Pinned toolchain for reproducible release builds (Design Doc 0036).
-# CI installs exactly this version — do not bump casually.
+# Reproducible builds (TD 0012 п.2): the release toolchain is pinned so two
+# independent builds of the same source produce comparable digests.
 [toolchain]
 channel = "1.98.0"
 components = ["rustfmt", "clippy"]
-profile = "minimal"

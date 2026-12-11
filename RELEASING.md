@@ -207,3 +207,14 @@ Yanked versions stay in the archive for forensics but must not be recommended.
 - [Command Reference](docs/public/modules/ROOT/pages/commands.adoc)
 - Public keyset: [`assets/release/vendor_keys.json`](assets/release/vendor_keys.json)
 - Release tooling: `scripts/release/`, `amiterra-release` (maintainer binary, not shipped to users)
+
+
+== Reproducible builds (TD 0012)
+
+The release toolchain is pinned (`rust-toolchain.toml`) and
+`scripts/verify-rebuild.sh` builds the release binary twice with path
+remapping and a fixed `SOURCE_DATE_EPOCH`, comparing digests — a release is
+publishable only when the two builds match. Signing keys never enter the
+build job: the customer binary links verification only (`amiterra`), while
+signing lives in the separate `amiterra-release` tool (SLSA L3 intent — the
+build job cannot see signing keys).
