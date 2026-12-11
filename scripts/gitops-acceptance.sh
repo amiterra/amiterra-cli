@@ -8,7 +8,7 @@
 #   8.6  non-TTY without --yes refuses
 #   +    join-command prints the string without leaking it into install logs
 #
-# Run on the cluster-init node AFTER a successful `ami gitops bootstrap`.
+# Run on the cluster-init node AFTER a successful `ami gitops apply`.
 # The reboot check (8.2, second half) is manual: reboot, then re-run this
 # script — everything must still pass.
 # =============================================================================
@@ -36,9 +36,9 @@ KEY_PATH="${KEY_PATH:-/var/lib/amiterra/gitops/flux-deploy-key}"
 NODE_IP="${NODE_IP:-$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')}"
 
 # ---------------------------------------------------------------- 8.2 no-op
-log_step "8.2" "Idempotent re-run of ami gitops bootstrap"
+log_step "8.2" "Idempotent re-run of ami gitops apply"
 BEFORE="$(git --git-dir="${REPO_PATH}" rev-parse main 2>/dev/null || echo none)"
-if OUT="$("${AMI}" gitops bootstrap --yes --node-ip "${NODE_IP}" --no-wait 2>&1)"; then
+if OUT="$("${AMI}" gitops apply --yes --node-ip "${NODE_IP}" --no-wait 2>&1)"; then
     AFTER="$(git --git-dir="${REPO_PATH}" rev-parse main 2>/dev/null || echo none)"
     if [[ "${BEFORE}" == "${AFTER}" ]]; then
         log_ok "seed sha unchanged (${AFTER:0:12})"
@@ -75,22 +75,31 @@ fi
 
 # ------------------------------------------------- 8.6 non-TTY refusal
 log_step "8.6" "Non-TTY without --yes refuses with non-zero exit"
-if OUT="$(ami gitops bootstrap --node-ip "${NODE_IP}" --no-wait </dev/null 2>&1)"; then
+if OUT="$(ami gitops apply --node-ip "${NODE_IP}" --no-wait </dev/null 2>&1)"; then
     log_fail "non-TTY run succeeded without --yes (must refuse)"
 else
     log_ok "non-TTY run refused with non-zero exit"
 fi
 
-# --------------------------------------- join-command shape (C2 surface)
-log_step "C2" "ami join-command prints full join string on demand"
-if OUT="$("${AMI}" join-command worker 2>/dev/null)"; then
+# --------------------------------------- join --print shape (C2 surface)
+log_step "C2" "ami join --print prints full join string on demand"
+if OUT="$("${AMI}" join --print worker 2>/dev/null)"; then
     if grep -q -- "--token" <<<"${OUT}" && grep -q "sudo ami join" <<<"${OUT}"; then
-        log_ok "join-command worker prints full join string"
+        log_ok "join --print worker prints full join string"
     else
-        log_fail "join-command output missing 'sudo ami join … --token'"
+        log_fail "join --print output missing 'sudo ami join … --token'"
     fi
 else
-    log_warn "ami join-command not available or node-token unreadable (skipped)"
+    log_warn "ami join --print not available or node-token unreadable (skipped)"
+fi
+if OUT="$("${AMI}" join-command worker 2>/dev/null)"; then
+    if grep -q -- "--token" <<<"${OUT}"; then
+        log_ok "join-command alias still prints the join string"
+    else
+        log_fail "join-command alias output missing '--token'"
+    fi
+else
+    log_warn "ami join-command alias not available (skipped)"
 fi
 
 # ----------------------------------------------------------------- summary
