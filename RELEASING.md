@@ -240,3 +240,50 @@ appended to the transparency log. Recovery without CDN:
 . `sudo ami update apply --from <bundle> --yes` on a clean VPS; verify `ami version`.
 . `sudo ami update rollback`; verify the previous version is active again.
 . Record the two digests and the transparency log entry in the release journal.
+
+
+== Crypto inventory (TD 0013)
+
+[cols="2,2,3"]
+|===
+| Mechanism | Algorithm | Where
+
+| Release signatures
+| Ed25519 + ML-DSA-65 (hybrid, `hybrid-ed25519-ml-dsa-65`)
+| `amiterra-release` signing; verified by `amiterra` (embedded keyset)
+
+| Channel / uplink CA and node certs
+| Ed25519 (X.509, 30-day node TTL)
+| cluster channel PKI (`ca.crt`/`node.crt`)
+
+| Transport security
+| TLS 1.3 (rustls), mTLS both sides
+| Zenoh links (channel + uplink)
+
+| Digests
+| SHA-256
+| manifests, pins (`--channel-ca-sha256`), transparency log
+
+| GitOps deploy keys
+| Ed25519 (OpenSSH, SSHSIG)
+| `ami gitops` bootstrap
+
+| Secrets at rest (repo tooling)
+| age / SOPS
+| catalog and ops secrets
+|===
+
+PQ roadmap: release signing already carries ML-DSA-65; the next step is
+hybrid key exchange (X25519+ML-KEM) for channel TLS once the transport
+stack exposes it (TD 0013).
+
+== Security maturity checklist (TD 0013, external dependencies)
+
+* [ ] *HSM ceremony* — procure 2–3 hardware tokens (different holders), move
+  the software-threshold keys into them, run the dual-control ceremony.
+* [ ] *Second production-like VPS* — host the A0.1 drill on two independent
+  hosts (see above).
+* [ ] *External security audit* — update path + release pipeline review.
+* [ ] *Hybrid TLS* (X25519+ML-KEM) for channel links once supported.
+* [ ] *Host integrity* (IMA/EVM or eBPF) for `/usr/local/bin/amiterra`.
+* [ ] *Multi-CDN mirror* with the same signatures and canary digest checks.
