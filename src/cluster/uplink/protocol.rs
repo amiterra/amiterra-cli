@@ -142,6 +142,18 @@ pub struct Command {
     pub idempotency_key: String,
 }
 
+impl Command {
+    /// A12/A2 authorization: a command is either for this node or a
+    /// cluster-scope broadcast (`scope: cluster`, empty `node_id`); anything
+    /// else must not execute here.
+    pub fn targets(&self, agent_id: &str) -> bool {
+        if self.node_id.is_empty() {
+            return self.scope == "cluster";
+        }
+        self.scope == "node" && self.node_id == agent_id
+    }
+}
+
 /// Command outcome (the ACK recorded by the ledger).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandResult {
@@ -351,6 +363,33 @@ mod tests {
         };
         let bytes = encode_command(&c);
         assert_eq!(decode_command(&bytes).unwrap(), c);
+    }
+
+    #[test]
+    fn command_targeting_is_strict() {
+        let mut c = Command {
+            command_id: "c".into(),
+            scope: "node".into(),
+            node_id: "node-7".into(),
+            command_type: "t".into(),
+            payload: vec![],
+            issued_at_utc: 0,
+            expires_at_utc: 0,
+            attempt: 1,
+            idempotency_key: "k".into(),
+        };
+        assert!(c.targets("node-7"));
+        assert!(!c.targets("node-8"), "other nodes must not execute it");
+        // Cluster-scope broadcasts address everyone.
+        c.scope = "cluster".into();
+        c.node_id.clear();
+        assert!(c.targets("node-8"));
+        // Anything else (mismatched scope/node) is refused.
+        c.node_id = "node-8".into();
+        assert!(!c.targets("node-8"), "cluster scope with node_id must refuse");
+        c.scope = "node".into();
+        c.node_id.clear();
+        assert!(!c.targets("node-8"), "node scope without node_id must refuse");
     }
 
     #[test]
