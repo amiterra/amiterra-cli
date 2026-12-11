@@ -502,8 +502,8 @@ impl ::core::fmt::Debug for ClusterMembershipFB<'_> {
 pub enum CommandFBOffset {}
 #[derive(Copy, Clone, PartialEq)]
 
-/// Command (A11, phase 1 — minimal, unsigned by design; phase 2 reserves
-/// signed intent per Task 0012).
+/// Command (A11 / Task 0012 §3.3). Phase 1: unsigned but idempotent and
+/// TTL-bound; phase 2 reserves signed intent (nonce/signature/issuer_key_id).
 pub struct CommandFB<'a> {
   pub _tab: ::flatbuffers::Table<'a>,
 }
@@ -519,9 +519,13 @@ impl<'a> ::flatbuffers::Follow<'a> for CommandFB<'a> {
 impl<'a> CommandFB<'a> {
   pub const VT_COMMAND_ID: ::flatbuffers::VOffsetT = 4;
   pub const VT_SCOPE: ::flatbuffers::VOffsetT = 6;
-  pub const VT_COMMAND_TYPE: ::flatbuffers::VOffsetT = 8;
-  pub const VT_EXPIRES_AT_UTC: ::flatbuffers::VOffsetT = 10;
-  pub const VT_IDEMPOTENCY_KEY: ::flatbuffers::VOffsetT = 12;
+  pub const VT_NODE_ID: ::flatbuffers::VOffsetT = 8;
+  pub const VT_COMMAND_TYPE: ::flatbuffers::VOffsetT = 10;
+  pub const VT_PAYLOAD: ::flatbuffers::VOffsetT = 12;
+  pub const VT_ISSUED_AT_UTC: ::flatbuffers::VOffsetT = 14;
+  pub const VT_EXPIRES_AT_UTC: ::flatbuffers::VOffsetT = 16;
+  pub const VT_ATTEMPT: ::flatbuffers::VOffsetT = 18;
+  pub const VT_IDEMPOTENCY_KEY: ::flatbuffers::VOffsetT = 20;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -534,8 +538,12 @@ impl<'a> CommandFB<'a> {
   ) -> ::flatbuffers::WIPOffset<CommandFB<'bldr>> {
     let mut builder = CommandFBBuilder::new(_fbb);
     builder.add_expires_at_utc(args.expires_at_utc);
+    builder.add_issued_at_utc(args.issued_at_utc);
     if let Some(x) = args.idempotency_key { builder.add_idempotency_key(x); }
+    builder.add_attempt(args.attempt);
+    if let Some(x) = args.payload { builder.add_payload(x); }
     if let Some(x) = args.command_type { builder.add_command_type(x); }
+    if let Some(x) = args.node_id { builder.add_node_id(x); }
     if let Some(x) = args.scope { builder.add_scope(x); }
     if let Some(x) = args.command_id { builder.add_command_id(x); }
     builder.finish()
@@ -557,6 +565,13 @@ impl<'a> CommandFB<'a> {
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(CommandFB::VT_SCOPE, None)}
   }
   #[inline]
+  pub fn node_id(&self) -> Option<&'a str> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(CommandFB::VT_NODE_ID, None)}
+  }
+  #[inline]
   pub fn command_type(&self) -> Option<&'a str> {
     // Safety:
     // Created from valid Table for this object
@@ -564,11 +579,32 @@ impl<'a> CommandFB<'a> {
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(CommandFB::VT_COMMAND_TYPE, None)}
   }
   #[inline]
+  pub fn payload(&self) -> Option<::flatbuffers::Vector<'a, u8>> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, u8>>>(CommandFB::VT_PAYLOAD, None)}
+  }
+  #[inline]
+  pub fn issued_at_utc(&self) -> u64 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u64>(CommandFB::VT_ISSUED_AT_UTC, Some(0)).unwrap()}
+  }
+  #[inline]
   pub fn expires_at_utc(&self) -> u64 {
     // Safety:
     // Created from valid Table for this object
     // which contains a valid value in this slot
     unsafe { self._tab.get::<u64>(CommandFB::VT_EXPIRES_AT_UTC, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn attempt(&self) -> u32 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u32>(CommandFB::VT_ATTEMPT, Some(0)).unwrap()}
   }
   #[inline]
   pub fn idempotency_key(&self) -> Option<&'a str> {
@@ -587,8 +623,12 @@ impl ::flatbuffers::Verifiable for CommandFB<'_> {
     v.visit_table(pos)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("command_id", Self::VT_COMMAND_ID, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("scope", Self::VT_SCOPE, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("node_id", Self::VT_NODE_ID, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("command_type", Self::VT_COMMAND_TYPE, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, u8>>>("payload", Self::VT_PAYLOAD, false)?
+     .visit_field::<u64>("issued_at_utc", Self::VT_ISSUED_AT_UTC, false)?
      .visit_field::<u64>("expires_at_utc", Self::VT_EXPIRES_AT_UTC, false)?
+     .visit_field::<u32>("attempt", Self::VT_ATTEMPT, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("idempotency_key", Self::VT_IDEMPOTENCY_KEY, false)?
      .finish();
     Ok(())
@@ -597,8 +637,12 @@ impl ::flatbuffers::Verifiable for CommandFB<'_> {
 pub struct CommandFBArgs<'a> {
     pub command_id: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub scope: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub node_id: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub command_type: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub payload: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, u8>>>,
+    pub issued_at_utc: u64,
     pub expires_at_utc: u64,
+    pub attempt: u32,
     pub idempotency_key: Option<::flatbuffers::WIPOffset<&'a str>>,
 }
 impl<'a> Default for CommandFBArgs<'a> {
@@ -607,8 +651,12 @@ impl<'a> Default for CommandFBArgs<'a> {
     CommandFBArgs {
       command_id: None,
       scope: None,
+      node_id: None,
       command_type: None,
+      payload: None,
+      issued_at_utc: 0,
       expires_at_utc: 0,
+      attempt: 0,
       idempotency_key: None,
     }
   }
@@ -628,12 +676,28 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> CommandFBBuilder<'a, 'b, A> {
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(CommandFB::VT_SCOPE, scope);
   }
   #[inline]
+  pub fn add_node_id(&mut self, node_id: ::flatbuffers::WIPOffset<&'b  str>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(CommandFB::VT_NODE_ID, node_id);
+  }
+  #[inline]
   pub fn add_command_type(&mut self, command_type: ::flatbuffers::WIPOffset<&'b  str>) {
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(CommandFB::VT_COMMAND_TYPE, command_type);
   }
   #[inline]
+  pub fn add_payload(&mut self, payload: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , u8>>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(CommandFB::VT_PAYLOAD, payload);
+  }
+  #[inline]
+  pub fn add_issued_at_utc(&mut self, issued_at_utc: u64) {
+    self.fbb_.push_slot::<u64>(CommandFB::VT_ISSUED_AT_UTC, issued_at_utc, 0);
+  }
+  #[inline]
   pub fn add_expires_at_utc(&mut self, expires_at_utc: u64) {
     self.fbb_.push_slot::<u64>(CommandFB::VT_EXPIRES_AT_UTC, expires_at_utc, 0);
+  }
+  #[inline]
+  pub fn add_attempt(&mut self, attempt: u32) {
+    self.fbb_.push_slot::<u32>(CommandFB::VT_ATTEMPT, attempt, 0);
   }
   #[inline]
   pub fn add_idempotency_key(&mut self, idempotency_key: ::flatbuffers::WIPOffset<&'b  str>) {
@@ -659,8 +723,12 @@ impl ::core::fmt::Debug for CommandFB<'_> {
     let mut ds = f.debug_struct("CommandFB");
       ds.field("command_id", &self.command_id());
       ds.field("scope", &self.scope());
+      ds.field("node_id", &self.node_id());
       ds.field("command_type", &self.command_type());
+      ds.field("payload", &self.payload());
+      ds.field("issued_at_utc", &self.issued_at_utc());
       ds.field("expires_at_utc", &self.expires_at_utc());
+      ds.field("attempt", &self.attempt());
       ds.field("idempotency_key", &self.idempotency_key());
       ds.finish()
   }
@@ -668,7 +736,7 @@ impl ::core::fmt::Debug for CommandFB<'_> {
 pub enum CommandResultFBOffset {}
 #[derive(Copy, Clone, PartialEq)]
 
-/// Command result (A11).
+/// Command result (A11): the ACK the ledger records.
 pub struct CommandResultFB<'a> {
   pub _tab: ::flatbuffers::Table<'a>,
 }
@@ -686,6 +754,7 @@ impl<'a> CommandResultFB<'a> {
   pub const VT_STATUS: ::flatbuffers::VOffsetT = 6;
   pub const VT_ERROR_CODE: ::flatbuffers::VOffsetT = 8;
   pub const VT_EXECUTED_AT_UTC: ::flatbuffers::VOffsetT = 10;
+  pub const VT_ATTEMPT: ::flatbuffers::VOffsetT = 12;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -698,6 +767,7 @@ impl<'a> CommandResultFB<'a> {
   ) -> ::flatbuffers::WIPOffset<CommandResultFB<'bldr>> {
     let mut builder = CommandResultFBBuilder::new(_fbb);
     builder.add_executed_at_utc(args.executed_at_utc);
+    builder.add_attempt(args.attempt);
     if let Some(x) = args.error_code { builder.add_error_code(x); }
     if let Some(x) = args.status { builder.add_status(x); }
     if let Some(x) = args.command_id { builder.add_command_id(x); }
@@ -733,6 +803,13 @@ impl<'a> CommandResultFB<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<u64>(CommandResultFB::VT_EXECUTED_AT_UTC, Some(0)).unwrap()}
   }
+  #[inline]
+  pub fn attempt(&self) -> u32 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u32>(CommandResultFB::VT_ATTEMPT, Some(0)).unwrap()}
+  }
 }
 
 impl ::flatbuffers::Verifiable for CommandResultFB<'_> {
@@ -745,6 +822,7 @@ impl ::flatbuffers::Verifiable for CommandResultFB<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("status", Self::VT_STATUS, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("error_code", Self::VT_ERROR_CODE, false)?
      .visit_field::<u64>("executed_at_utc", Self::VT_EXECUTED_AT_UTC, false)?
+     .visit_field::<u32>("attempt", Self::VT_ATTEMPT, false)?
      .finish();
     Ok(())
   }
@@ -754,6 +832,7 @@ pub struct CommandResultFBArgs<'a> {
     pub status: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub error_code: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub executed_at_utc: u64,
+    pub attempt: u32,
 }
 impl<'a> Default for CommandResultFBArgs<'a> {
   #[inline]
@@ -763,6 +842,7 @@ impl<'a> Default for CommandResultFBArgs<'a> {
       status: None,
       error_code: None,
       executed_at_utc: 0,
+      attempt: 0,
     }
   }
 }
@@ -789,6 +869,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> CommandResultFBBuilder<'a, 'b
     self.fbb_.push_slot::<u64>(CommandResultFB::VT_EXECUTED_AT_UTC, executed_at_utc, 0);
   }
   #[inline]
+  pub fn add_attempt(&mut self, attempt: u32) {
+    self.fbb_.push_slot::<u32>(CommandResultFB::VT_ATTEMPT, attempt, 0);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> CommandResultFBBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     CommandResultFBBuilder {
@@ -810,6 +894,7 @@ impl ::core::fmt::Debug for CommandResultFB<'_> {
       ds.field("status", &self.status());
       ds.field("error_code", &self.error_code());
       ds.field("executed_at_utc", &self.executed_at_utc());
+      ds.field("attempt", &self.attempt());
       ds.finish()
   }
 }

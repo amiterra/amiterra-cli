@@ -24,6 +24,7 @@ pub mod membership;
 pub mod pki;
 pub mod tls;
 pub mod transport;
+pub mod uplink;
 pub mod runtime;
 pub mod worker;
 pub mod zenoh_transport;

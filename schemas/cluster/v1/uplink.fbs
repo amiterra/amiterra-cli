@@ -1,0 +1,36 @@
+// Uplink payloads (Task 0012 §3.3): metrics and state snapshots flowing
+// agent -> platform. Tenant/agent identity is never duplicated here — it
+// comes from the session and the key expression (§3.5).
+// Evolution: additive-only within a major (Q14).
+include "payloads.fbs";
+
+/// One metric sample: numeric id from the registry (scale is fixed per id),
+/// value at `captured_at` (unix ms UTC). Deltas are used where applicable.
+table MetricFB {
+  metric_id: uint32;
+  value: int64;
+  captured_at_utc: uint64;
+  // true -> value is a delta since the previous sample (counter semantics).
+  delta: bool;
+}
+
+/// Batch of samples for one agent (R16: batch, never one message per tick).
+table MetricsBatchFB {
+  schema_major: uint16;
+  schema_minor: uint16;
+  seq: uint64;
+  samples: [MetricFB];
+}
+
+/// Structure snapshot of one node toward the platform (A14).
+table StateSnapshotFB {
+  schema_major: uint16;
+  schema_minor: uint16;
+  seq: uint64;
+  updated_at_utc: uint64;
+  status: string;
+  membership: ClusterMembershipFB;
+}
+
+root_type MetricsBatchFB;
+file_identifier "AVU1";

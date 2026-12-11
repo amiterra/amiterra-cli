@@ -33,20 +33,25 @@ table ClusterMembershipFB {
   updated_at_utc: uint64;
 }
 
-/// Command (A11, phase 1 — minimal, unsigned by design; phase 2 reserves
-/// signed intent per Task 0012).
+/// Command (A11 / Task 0012 §3.3). Phase 1: unsigned but idempotent and
+/// TTL-bound; phase 2 reserves signed intent (nonce/signature/issuer_key_id).
 table CommandFB {
   command_id: string;
   scope: string;
+  node_id: string;
   command_type: string;
+  payload: [ubyte];
+  issued_at_utc: uint64;
   expires_at_utc: uint64;
+  attempt: uint32;
   idempotency_key: string;
 }
 
-/// Command result (A11).
+/// Command result (A11): the ACK the ledger records.
 table CommandResultFB {
   command_id: string;
   status: string;
   error_code: string;
   executed_at_utc: uint64;
+  attempt: uint32;
 }
