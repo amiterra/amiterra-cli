@@ -41,11 +41,16 @@ and who is reachable — and show it to you with a single command.
   restarting the service. Traces show message kinds, identities, and sequence
   numbers — never secrets.
 
+`ami cluster revoke <agent_id>` (control-plane node)::
+  Revoke a node's channel access immediately: its certificate is blacklisted
+  and its messages are dropped from that moment on.
+
 [source,bash]
 ----
 ami cluster status
 ami cluster status --json
 sudo ami agent debug on
+sudo ami cluster revoke node3
 ----
 
 Example output:
@@ -59,9 +64,9 @@ debug   : off
 epoch   : 1733750000000  seq: 0
 metrics : sent=120 recv=118 dropped=0 reconnects=1 queue=0
 membership (3 agents, seq 42):
-  - node1 role=collector presence=Recent schema=1.x
-  - node2 role=worker presence=Recent schema=1.x
-  - node3 role=worker presence=Unreachable schema=1.x
+  - node1 role=collector presence=Recent schema=1.x ver=0.1.0
+  - node2 role=worker presence=Recent schema=1.x ver=0.1.0
+  - node3 role=worker presence=Unreachable schema=1.x ver=-
 ----
 
 == How it works
@@ -81,6 +86,9 @@ membership (3 agents, seq 42):
 
 * **Cluster isolation.** Messages carry their cluster identity; anything from
   another cluster is refused — even on the same network segment.
+* **Per-node isolation.** Each node may only publish its own stream and cannot
+  read, imitate, or push messages at another node — even when both nodes are
+  legitimately enrolled.
 * **Freshness and replay protection.** Every message has a generation and
   sequence number plus a time-to-live; expired and replayed messages are
   dropped, and unknown senders cannot grow agent memory.
