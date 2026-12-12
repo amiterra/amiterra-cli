@@ -10,6 +10,12 @@ use tokio::sync::Mutex;
 
 use crate::cluster::envelope::Envelope;
 
+/// Serializes tests that pick a free TCP port and bind it later (fixtures
+/// of the Zenoh transport and the uplink session): two parallel fixtures
+/// can pick the same just-released port and one bind fails.
+#[cfg(test)]
+pub static REAL_PORT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Delivery class (0038 §5.1): congestion and retry policy live here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QoS {

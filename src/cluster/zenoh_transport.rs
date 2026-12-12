@@ -30,9 +30,18 @@ use super::codec::Codec;
 pub const ZENOH_PORT: u16 = super::CHANNEL_PORT;
 
 /// Deterministic collector Zenoh id: derived from the cluster CA fingerprint
-/// so the ACL subject survives restarts without shared state.
+/// so the ACL subject survives restarts without shared state. Zenoh rejects
+/// ZIds whose hex form has a leading zero ("leading 0s are not valid"), so
+/// the top nibble is forced non-zero — without this, ~1/16 of clusters would
+/// fail to start the channel router entirely.
 pub fn collector_zid(ca_der: &[u8]) -> String {
-    super::pki::hex_sha256(ca_der)[..32].to_string()
+    let hex = super::pki::hex_sha256(ca_der);
+    let mut b = [0u8; 16];
+    for (i, slot) in b.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap_or(0);
+    }
+    b[0] |= 0x10;
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Per-agent key-space ACL (A2/R5), flow-scoped. Zenoh checks a message at
@@ -199,7 +208,9 @@ pub(crate) fn disable_scouting(cfg: &mut zenoh::config::Config) -> Result<()> {
 /// ACL (cert CN → allowed key space) the chain is complete:
 /// **certificate CN → key expression → envelope claims**. A forged
 /// `Leave`/heartbeat naming another agent is dropped here even when the
-/// publisher is a legitimately enrolled node.
+/// publisher is a legitimately enrolled node. Every internal message kind is
+/// bound to the sender's own agent space; only the uplink's `platform/…`
+/// keys are exempt (their scope is the per-tenant namespace, Task 0012 §3.5).
 fn key_matches_envelope(key: &str, env: &Envelope) -> bool {
     use super::envelope::EnvelopeKind;
     match env.kind {
@@ -209,7 +220,12 @@ fn key_matches_envelope(key: &str, env: &Envelope) -> bool {
         EnvelopeKind::Membership => {
             key == super::collector::membership_key(&env.cluster_id)
         }
-        // Commands/diag use their own (uplink) key spaces.
+        // Any other kind on an internal key must still live in the sender's
+        // own space — claims may never name another agent.
+        _ if key.starts_with("internal/") => key.starts_with(&format!(
+            "internal/{}/agent/{}/",
+            env.cluster_id, env.agent_id
+        )),
         _ => true,
     }
 }
@@ -393,9 +409,9 @@ mod tests {
     };
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 
-    /// Router tests bind real TCP ports; serialize them so one fixture cannot
-    /// steal another's just-released free port (bind race → flaky failures).
-    static ROUTER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    /// Tests bind real TCP ports; shared lock so fixtures cannot steal each
+    /// other's just-released free port (bind race → flaky failures).
+    use super::super::transport::REAL_PORT_TEST_LOCK as ROUTER_TEST_LOCK;
 
     struct Fixture {
         _dir: tempfile::TempDir,
@@ -833,6 +849,57 @@ mod tests {
         }
     }
 
+    /// R5/A1: the identity binding covers *every* internal kind — a
+    /// Command/Diag envelope naming another agent is dropped even when it
+    /// arrives on the publisher's own (ACL-allowed) key.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn envelope_identity_binds_every_internal_kind() {
+        let _router_guard = ROUTER_TEST_LOCK.lock().await;
+        let fx = fixture("allk");
+        let router = ZenohTransport::router_on(
+            &fx.collector,
+            "c-t",
+            &["node-a".to_string(), "node-b".to_string()],
+            fx.port,
+        )
+        .await
+        .expect("test router must start");
+        let client = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker2)
+            .await
+            .unwrap();
+        let mut sub = router
+            .subscribe("internal/c-t/agent/node-a/**")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        // A Command-kind envelope on its own key but claiming node-b.
+        let mut spoofed = envelope("node-b", 666);
+        spoofed.kind = EnvelopeKind::Command;
+        client
+            .publish("internal/c-t/agent/node-a/commands", spoofed, QoS::ReliableBlock)
+            .await
+            .unwrap();
+        // The same key with honest claims must flow.
+        let mut honest = envelope("node-a", 777);
+        honest.kind = EnvelopeKind::Command;
+        client
+            .publish("internal/c-t/agent/node-a/commands", honest, QoS::ReliableBlock)
+            .await
+            .unwrap();
+
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(10), sub.rx.recv())
+            .await
+            .expect("honest message must arrive")
+            .expect("subscription open");
+        match ev {
+            ChannelEvent::Message(env) => {
+                assert_eq!(env.seq, 777, "the forged claims must never arrive");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
     /// R5/A1: even on its *own* key (which the ACL allows), an enrolled
     /// agent must not be able to speak as another agent — the envelope
     /// identity has to match the key it arrived on.
@@ -970,6 +1037,21 @@ mod tests {
             extra.is_err(),
             "a forged collector zid must never reach the membership key"
         );
+    }
+
+    /// Zenoh rejects ZIds with a leading zero — the derived collector id
+    /// must never produce one (~1/16 of CA fingerprints would otherwise
+    /// break router startup).
+    #[test]
+    fn collector_zid_is_always_a_valid_zenoh_id() {
+        for i in 0..256u32 {
+            let zid = collector_zid(format!("ca-der-{i}").as_bytes());
+            assert_eq!(zid.len(), 32, "16 bytes as hex");
+            assert!(
+                !zid.starts_with('0'),
+                "zenoh ZId must not have a leading zero (input {i} → {zid})"
+            );
+        }
     }
 
     #[test]

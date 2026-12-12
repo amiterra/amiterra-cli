@@ -342,6 +342,7 @@ mod tests {
     /// The measured throughput is printed for the budget table (0038 §13).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn load_burst_delivers_every_batch() {
+        let _port_guard = crate::cluster::transport::REAL_PORT_TEST_LOCK.lock().await;
         const BATCHES: u64 = 200;
         const SAMPLES: usize = 8;
         let fx = platform_fixture("load");
@@ -409,6 +410,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn uplink_publishes_and_receives_over_real_transport() {
+        let _port_guard = crate::cluster::transport::REAL_PORT_TEST_LOCK.lock().await;
         let fx = platform_fixture("sess");
         let Some(platform) = start_platform(&fx).await else {
             return;
