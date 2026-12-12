@@ -295,6 +295,22 @@ impl BootstrapService {
             bail!("invalid join token");
         }
         validate_identity(&self.cluster_id, &req.agent_id, req.role)?;
+        // The bootstrap endpoint enrolls *workers* only (0038 §2.2): the
+        // collector certificate is created locally by `init_collector_channel`.
+        // A token holder must not be able to mint a `role=collector` cert.
+        if req.role != AgentRole::Worker {
+            bail!("bootstrap enrollment issues worker certificates only");
+        }
+        // Unique agent_id (0038 §3.1): a second node with the join token must
+        // not obtain a certificate for an agent that is already enrolled —
+        // that would be impersonation plus an AntiReplay slot DoS on the
+        // victim. Re-enrolling an existing node is `ami cluster revoke` first.
+        if load_enrolled_records(&self.state_dir)
+            .iter()
+            .any(|(a, _)| a == &req.agent_id)
+        {
+            bail!("agent_id already enrolled; revoke it first to re-enroll");
+        }
         let issued = self.ca.issue_node_cert(&NodeCertRequest {
             cluster_id: self.cluster_id.clone(),
             agent_id: req.agent_id.clone(),
@@ -818,6 +834,52 @@ mod tests {
         let wrong_pin = super::super::pki::hex_sha256(b"not the ca");
         let bad = enroll(addr, &wrong_pin, "node-b", AgentRole::Worker, "join-token-secret").await;
         assert!(bad.is_err(), "wrong CA pin must fail the TLS handshake");
+    }
+
+    #[tokio::test]
+    async fn enroll_rejects_duplicate_agent_id() {
+        let fx = fixture("c-dup");
+        let addr = spawn_service(&fx, "c-dup", "join-token-secret").await;
+        let pin = fx.ca.fingerprint_sha256_hex();
+
+        enroll(addr, &pin, "node-b", AgentRole::Worker, "join-token-secret")
+            .await
+            .unwrap();
+        // A second node holding the join token must not obtain a
+        // certificate for an agent that is already enrolled (0038 §3.1):
+        // that would be impersonation plus an AntiReplay slot DoS.
+        let second = enroll(addr, &pin, "node-b", AgentRole::Worker, "join-token-secret").await;
+        assert!(
+            second.is_err(),
+            "re-enrollment of an active agent_id must be refused"
+        );
+        assert!(
+            load_enrolled_ids(fx.state_dir()) == vec!["node-b".to_string()],
+            "refused re-enrollment must not touch the registry"
+        );
+    }
+
+    #[tokio::test]
+    async fn enroll_never_issues_collector_role() {
+        let fx = fixture("c-role");
+        let addr = spawn_service(&fx, "c-role", "join-token-secret").await;
+        let pin = fx.ca.fingerprint_sha256_hex();
+
+        // The bootstrap endpoint enrolls workers only; the collector
+        // certificate exists solely via local `init_collector_channel`.
+        let as_collector = enroll(
+            addr,
+            &pin,
+            "fake-collector",
+            AgentRole::Collector,
+            "join-token-secret",
+        )
+        .await;
+        assert!(
+            as_collector.is_err(),
+            "bootstrap must not mint role=collector certificates"
+        );
+        assert!(load_enrolled_ids(fx.state_dir()).is_empty());
     }
 
     #[test]
