@@ -129,7 +129,7 @@ pub async fn run_worker_channel(
     debug: DebugSwitch,
     interval: Duration,
 ) {
-    use crate::cluster::transport::{ChannelTransport, QoS};
+    use crate::cluster::transport::ChannelTransport;
     let mut worker = Worker::new(id.clone(), crate::cluster::cli::state_dir().join("membership.bin"));
     worker.load_cache();
     worker.mark_joined();
@@ -225,10 +225,16 @@ pub async fn run_worker_channel(
                     );
                 }
                 ev = recv_event(&mut sub) => {
-                    if let Some(crate::cluster::transport::ChannelEvent::Message(env)) = ev {
-                        if let Err(e) = worker.handle_inbound(&env) {
-                            debug.log(&format!("inbound rejected: {e}"));
+                    match ev {
+                        Some(crate::cluster::transport::ChannelEvent::Message(env)) => {
+                            if let Err(e) = worker.handle_inbound(&env) {
+                                debug.log(&format!("inbound rejected: {e}"));
+                            }
                         }
+                        // Subscription died with its transport: reconnect.
+                        None => break,
+                        // Connection-state events are informational here.
+                        Some(_) => {}
                     }
                 }
             }
@@ -315,28 +321,48 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
         }
     }
 
-    // Real transport (R11): Zenoh router with mTLS links.
-    let transport = match crate::cluster::zenoh_transport::ZenohTransport::router(Path::new(
-        crate::cluster::pki::CLUSTER_STATE_DIR,
-    ))
-    .await
-    {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::error!("channel transport unavailable: {e:#}; collector loop runs offline");
-            return;
-        }
-    };
-    let mut sub = transport
-        .subscribe(&crate::cluster::collector::heartbeat_prefix(&id.cluster_id))
-        .await
-        .ok();
+    // Real transport (R11): Zenoh router with mTLS links and the per-agent
+    // key-space ACL. Zenoh ACL is open-time configuration — when the
+    // enrollment registry grows we rebuild the session (workers reconnect
+    // with backoff; that is the rolling reload sanctioned by Task 0012 §3.5).
+    let state_dir = Path::new(crate::cluster::pki::CLUSTER_STATE_DIR);
+    let enrolled_path = state_dir.join(crate::cluster::bootstrap::ENROLLED_IDS_FILE);
+    'router: loop {
+        let agents = crate::cluster::bootstrap::load_enrolled_ids(state_dir);
+        let transport =
+            match crate::cluster::zenoh_transport::ZenohTransport::router_on(
+                state_dir,
+                &id.cluster_id,
+                &agents,
+                crate::cluster::CHANNEL_PORT,
+            )
+            .await
+            {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::error!("channel transport unavailable: {e:#}; retrying");
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue 'router;
+                }
+            };
+        let mut sub = transport
+            .subscribe(&crate::cluster::collector::heartbeat_prefix(&id.cluster_id))
+            .await
+            .ok();
+        let registry_stamp = std::fs::metadata(&enrolled_path).ok().and_then(|m| m.modified().ok());
 
-    let mut tick = tokio::time::interval(interval);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {
+        let mut tick = tokio::time::interval(interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    // Reopen the router when the enrollment registry changed
+                    // so new agents immediately get their key space.
+                    let stamp = std::fs::metadata(&enrolled_path).ok().and_then(|m| m.modified().ok());
+                    if stamp != registry_stamp {
+                        tracing::info!("channel enrollment registry changed; rebuilding router ACL");
+                        break;
+                    }
                 if crate::cluster::cli::debug_enabled() {
                     debug.enable();
                 } else {
@@ -371,17 +397,24 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
                     metrics,
                 );
             }
-            ev = recv_event(&mut sub) => {
-                if let Some(crate::cluster::transport::ChannelEvent::Message(env)) = ev {
-                    debug.log(&crate::cluster::diag::trace_interaction(
-                        "<-",
-                        "inbound",
-                        &env.cluster_id,
-                        &env.agent_id,
-                        env.epoch,
-                        env.seq,
-                    ));
-                    let _ = collector.handle_inbound(&env);
+                ev = recv_event(&mut sub) => {
+                    match ev {
+                        Some(crate::cluster::transport::ChannelEvent::Message(env)) => {
+                            debug.log(&crate::cluster::diag::trace_interaction(
+                                "<-",
+                                "inbound",
+                                &env.cluster_id,
+                                &env.agent_id,
+                                env.epoch,
+                                env.seq,
+                            ));
+                            let _ = collector.handle_inbound(&env);
+                        }
+                        // Subscription died with its transport: rebuild the router.
+                        None => break,
+                        // Connection-state events are informational here.
+                        Some(_) => {}
+                    }
                 }
             }
         }

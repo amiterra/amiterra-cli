@@ -16,18 +16,18 @@ pub struct ChannelMetrics {
     pub queue_depth: u32,
 }
 
-/// Bounded outgoing queue with priority-aware drop policy.
+/// Bounded staging queue with priority-aware drop policy (A7/R18a).
 ///
 /// When full, lower-priority classes are dropped first (heartbeat/diag
-/// before membership/commands) — never unbounded growth (R18a).
+/// before membership/commands) — never unbounded growth.
 #[derive(Debug)]
-pub struct BoundedQueue {
+pub struct BoundedQueue<T> {
     cap: usize,
-    q: VecDeque<(QoS, Vec<u8>)>,
+    q: VecDeque<(QoS, T)>,
     dropped: u64,
 }
 
-impl BoundedQueue {
+impl<T> BoundedQueue<T> {
     pub fn new(cap: usize) -> Self {
         Self {
             cap: cap.max(1),
@@ -49,9 +49,9 @@ impl BoundedQueue {
     }
 
     /// Push; if full, evict the *lowest priority* item (or the new one).
-    pub fn push(&mut self, qos: QoS, bytes: Vec<u8>) -> bool {
+    pub fn push(&mut self, qos: QoS, item: T) -> bool {
         if self.q.len() < self.cap {
-            self.q.push_back((qos, bytes));
+            self.q.push_back((qos, item));
             return true;
         }
         // try to evict BestEffort first
@@ -66,7 +66,7 @@ impl BoundedQueue {
         {
             self.q.remove(pos);
             self.dropped += 1;
-            self.q.push_back((qos, bytes));
+            self.q.push_back((qos, item));
             true
         } else {
             self.dropped += 1;
@@ -74,7 +74,7 @@ impl BoundedQueue {
         }
     }
 
-    pub fn pop(&mut self) -> Option<(QoS, Vec<u8>)> {
+    pub fn pop(&mut self) -> Option<(QoS, T)> {
         self.q.pop_front()
     }
 

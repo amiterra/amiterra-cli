@@ -91,13 +91,12 @@ pub fn channel_server_config(
         cluster_id: cluster_id.to_owned(),
         revoked,
     });
-    let mut cfg = ServerConfig::builder_with_provider(provider())
+    let cfg = ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(rustls::DEFAULT_VERSIONS)
         .context("TLS versions")?
         .with_client_cert_verifier(verifier)
         .with_single_cert(chain, key)
         .context("server cert/key")?;
-    cfg.key_log = Arc::new(rustls::KeyLogFile::new());
     Ok(Arc::new(cfg))
 }
 
@@ -121,14 +120,13 @@ pub fn channel_client_config(
         expect_collector_agent_id: expect_collector_agent_id.to_owned(),
         revoked,
     });
-    let mut cfg = ClientConfig::builder_with_provider(provider())
+    let cfg = ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(rustls::DEFAULT_VERSIONS)
         .context("TLS versions")?
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_client_auth_cert(chain, key)
         .context("client cert/key")?;
-    cfg.key_log = Arc::new(rustls::KeyLogFile::new());
     Ok(Arc::new(cfg))
 }
 
@@ -139,13 +137,12 @@ pub fn channel_client_config(
 pub fn bootstrap_server_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerConfig>> {
     let chain = parse_cert_chain(cert_pem)?;
     let key = parse_private_key(key_pem)?;
-    let mut cfg = ServerConfig::builder_with_provider(provider())
+    let cfg = ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(rustls::DEFAULT_VERSIONS)
         .context("TLS versions")?
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .context("server cert/key")?;
-    cfg.key_log = Arc::new(rustls::KeyLogFile::new());
     Ok(Arc::new(cfg))
 }
 
@@ -425,7 +422,6 @@ mod tests {
     use crate::cluster::identity::AgentRole;
     use crate::cluster::pki;
     use crate::cluster::pki::{ClusterCa, NodeCertRequest, generate_node_key_and_csr};
-    use rustls::pki_types::IpAddr;
     use std::net::{Ipv4Addr, SocketAddr};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};

@@ -11,6 +11,7 @@
 //! (`schemas/cluster/v1/bootstrap.fbs`) in a `u32` big-endian length frame,
 //! hard-limited to [`MAX_FRAME`] bytes (A6).
 
+use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -33,6 +34,9 @@ pub const BOOTSTRAP_PORT: u16 = 7448;
 /// k3s join token file on the collector (root-only) — the channel bootstrap
 /// credential, same trust boundary as `ami join`.
 pub const K3S_NODE_TOKEN_PATH: &str = "/var/lib/rancher/k3s/server/node-token";
+/// Enrolled agent ids (one per line) — the authority for the collector's
+/// per-agent key-space ACL (A2/R5).
+pub const ENROLLED_IDS_FILE: &str = "enrolled-ids";
 /// Hard message budget (0038 §5.2 / A6): ≤64 KiB per frame.
 pub const MAX_FRAME: usize = 64 * 1024;
 /// Wire schema generation of this implementation (Q14).
@@ -210,6 +214,8 @@ pub struct BootstrapService {
     cluster_id: String,
     /// Expected join token (the k3s node-token of this cluster).
     expected_token: String,
+    /// State dir of the channel PKI + enrollment registry.
+    state_dir: std::path::PathBuf,
 }
 
 impl BootstrapService {
@@ -219,6 +225,7 @@ impl BootstrapService {
         expected_token: &str,
         server_cert_pem: &str,
         server_key_pem: &str,
+        state_dir: &std::path::Path,
     ) -> Result<Self> {
         validate_identity(cluster_id, "bootstrap", AgentRole::Collector)?;
         // The chain must include the CA so pinned clients can find it.
@@ -229,6 +236,7 @@ impl BootstrapService {
             ca,
             cluster_id: cluster_id.to_owned(),
             expected_token: expected_token.to_owned(),
+            state_dir: state_dir.to_owned(),
         })
     }
 
@@ -294,6 +302,9 @@ impl BootstrapService {
             csr_pem: req.csr_pem.clone(),
             sans: vec![req.agent_id.clone(), "localhost".into(), "127.0.0.1".into()],
         })?;
+        // Registry entry carries the cert serial so revocation can withdraw
+        // the agent's key space (ACL) and record the CRL serial at once.
+        record_enrolled_id(&self.state_dir, &req.agent_id, &hex_lower(&issued.serial))?;
         tracing::info!(
             agent_id = %req.agent_id,
             role = %req.role.as_str(),
@@ -420,6 +431,112 @@ pub async fn enroll(
     })
 }
 
+/// Enrolled agent ids, one per line (registry for the collector ACL).
+/// Each line is `agent_id serial_hex`; the id is the first field.
+pub fn load_enrolled_ids(state_dir: &std::path::Path) -> Vec<String> {
+    load_enrolled_records(state_dir)
+        .into_iter()
+        .map(|(id, _serial)| id)
+        .collect()
+}
+
+/// Full registry entries `(agent_id, cert_serial_hex)`.
+pub fn load_enrolled_records(state_dir: &std::path::Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(state_dir.join(ENROLLED_IDS_FILE))
+        .map(|raw| {
+            raw.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .filter_map(|l| {
+                    let mut parts = l.split_whitespace();
+                    Some((parts.next()?.to_owned(), parts.next().unwrap_or("").to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Append an agent to the enrollment registry (durable, mode 0600).
+fn record_enrolled_id(
+    state_dir: &std::path::Path,
+    agent_id: &str,
+    serial_hex: &str,
+) -> Result<()> {
+    let path = state_dir.join(ENROLLED_IDS_FILE);
+    if load_enrolled_records(state_dir).iter().any(|(a, _)| a == agent_id) {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    writeln!(f, "{agent_id} {serial_hex}")?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// Remove an agent from the enrollment registry. Returns its cert serial hex.
+/// The collector ACL rebuild (registry mtime watch) then denies everything
+/// from this agent — effective channel revocation.
+pub fn remove_enrolled_id(state_dir: &std::path::Path, agent_id: &str) -> Option<String> {
+    let path = state_dir.join(ENROLLED_IDS_FILE);
+    let records = load_enrolled_records(state_dir);
+    let serial = records.iter().find(|(a, _)| a == agent_id)?.1.clone();
+    let kept: String = records
+        .iter()
+        .filter(|(a, _)| a != agent_id)
+        .map(|(a, s)| format!("{a} {s}\n"))
+        .collect();
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, kept).ok()?;
+    std::fs::rename(&tmp, &path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Some(serial)
+}
+
+/// Revoke an enrolled agent (collector-side, `ami cluster revoke`):
+/// record the certificate serial on the CRL and withdraw the agent's ACL
+/// key space. Idempotent; `Ok(false)` when the agent is unknown.
+pub fn revoke_agent(state_dir: &std::path::Path, agent_id: &str) -> Result<bool> {
+    let Some(serial_hex) = remove_enrolled_id(state_dir, agent_id) else {
+        return Ok(false);
+    };
+    let serial = unhex(&serial_hex).context("registry serial is not hex")?;
+    let mut crl = crate::cluster::pki::RevocationList::load(
+        state_dir.join(crate::cluster::pki::REVOKED_SERIALS_FILE),
+    )?;
+    crl.revoke(&serial)?;
+    tracing::info!(agent_id, "agent revoked: CRL recorded, key space withdrawn");
+    Ok(true)
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.ct_eq(b).into()
 }
@@ -524,6 +641,7 @@ pub fn load_collector_service(state_dir: &std::path::Path, cluster_id: &str) -> 
         token.trim(),
         &cert_pem,
         &key_pem,
+        state_dir,
     )
 }
 
@@ -533,9 +651,16 @@ mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
     struct Fixture {
+        _dir: tempfile::TempDir,
         ca: Arc<ClusterCa>,
         server_cert: String,
         server_key: String,
+    }
+
+    impl Fixture {
+        fn state_dir(&self) -> &std::path::Path {
+            self._dir.path()
+        }
     }
 
     fn fixture(cluster: &str) -> Fixture {
@@ -551,6 +676,7 @@ mod tests {
             })
             .unwrap();
         Fixture {
+            _dir: tempfile::tempdir().unwrap(),
             ca,
             server_cert: issued.cert_pem,
             server_key: material.key_pem,
@@ -565,6 +691,7 @@ mod tests {
                 token,
                 &fx.server_cert,
                 &fx.server_key,
+                fx.state_dir(),
             )
             .unwrap(),
         );
@@ -603,6 +730,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn enrollment_registry_records_serial_and_revoke_withdraws_key_space() {
+        let fx = fixture("c-reg");
+        let addr = spawn_service(&fx, "c-reg", "join-token-secret").await;
+
+        let creds = enroll(
+            addr,
+            &fx.ca.fingerprint_sha256_hex(),
+            "node-b",
+            AgentRole::Worker,
+            "join-token-secret",
+        )
+        .await
+        .unwrap();
+
+        // Registry entry exists and carries the issued cert serial (hex).
+        let records = load_enrolled_records(fx.state_dir());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0, "node-b");
+        let serial_hex = &records[0].1;
+        assert!(!serial_hex.is_empty());
+        assert_eq!(
+            unhex(serial_hex).unwrap(),
+            pem_to_der(&creds.cert_pem)
+                .map(|d| crate::cluster::pki::cert_serial_der(&d).unwrap())
+                .unwrap(),
+            "registry serial must be the issued certificate's serial"
+        );
+
+        // Revocation: CRL gains the serial, registry drops the agent (the
+        // collector ACL rebuild then denies its key space).
+        assert!(revoke_agent(fx.state_dir(), "node-b").unwrap());
+        assert!(load_enrolled_ids(fx.state_dir()).is_empty());
+        let crl = crate::cluster::pki::RevocationList::load(
+            fx.state_dir().join(crate::cluster::pki::REVOKED_SERIALS_FILE),
+        )
+        .unwrap();
+        assert!(crl.is_revoked(&unhex(serial_hex).unwrap()));
+        // Idempotence: unknown agents are reported, not re-revoked.
+        assert!(!revoke_agent(fx.state_dir(), "node-b").unwrap());
+        assert!(!revoke_agent(fx.state_dir(), "ghost").unwrap());
+    }
+
+    #[tokio::test]
     async fn enroll_rejects_bad_token_and_foreign_cluster() {
         let fx = fixture("c-test");
         let addr = spawn_service(&fx, "c-test", "join-token-secret").await;
@@ -626,6 +796,7 @@ mod tests {
             "join-token-secret",
             &fx.server_cert,
             &fx.server_key,
+            fx.state_dir(),
         )
         .unwrap();
         let material = generate_node_key_and_csr("pending", "node-b", AgentRole::Worker).unwrap();

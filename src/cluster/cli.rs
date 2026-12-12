@@ -21,6 +21,12 @@ pub enum ClusterCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Revoke an enrolled agent (collector-side): record its certificate
+    /// serial on the CRL and withdraw its channel key space immediately
+    Revoke {
+        /// Agent id as enrolled (the certificate CN)
+        agent_id: String,
+    },
     /// Toggle DEBUG output without restarting the service (alias of `ami agent debug`)
     #[command(hide = true)]
     Agent {
@@ -157,6 +163,17 @@ pub fn handle(cmd: ClusterCommand) -> Result<()> {
                 }
             } else {
                 println!("membership: (none cached)");
+            }
+            Ok(())
+        }
+        ClusterCommand::Revoke { agent_id } => {
+            let state_dir = std::path::PathBuf::from(crate::cluster::pki::CLUSTER_STATE_DIR);
+            if crate::cluster::bootstrap::revoke_agent(&state_dir, &agent_id)? {
+                println!(
+                    "revoked {agent_id}: CRL updated, channel key space withdrawn"
+                );
+            } else {
+                bail!("agent {agent_id} is not in the enrollment registry");
             }
             Ok(())
         }

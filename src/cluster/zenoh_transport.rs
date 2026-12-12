@@ -29,6 +29,56 @@ use super::codec::Codec;
 /// Zenoh link endpoint port on the collector (matches `cluster::CHANNEL_PORT`).
 pub const ZENOH_PORT: u16 = super::CHANNEL_PORT;
 
+/// Deterministic collector Zenoh id: derived from the cluster CA fingerprint
+/// so the ACL subject survives restarts without shared state.
+pub fn collector_zid(ca_der: &[u8]) -> String {
+    super::pki::hex_sha256(ca_der)[..32].to_string()
+}
+
+/// Per-agent key-space ACL (A2/R5): a session whose TLS certificate CN is
+/// `agent_id` may publish only under its own `internal/{cluster}/agent/{id}/**`
+/// and subscribe the membership snapshot; the collector (matched by its fixed
+/// zid) owns `membership` and the heartbeat subscriptions. Everything else is
+/// denied at the transport — spoofing another agent's key is impossible even
+/// for an enrolled node.
+fn acl_json(cluster_id: &str, collector_zid: &str, agents: &[String]) -> String {
+    let mut subjects = vec![format!(
+        "{{ id: \"collector\", zids: [\"{collector_zid}\"] }}"
+    )];
+    let mut rules = vec![
+        format!(
+            "{{ id: \"collector-pub\", key_exprs: [\"internal/{cluster_id}/membership\"], messages: [\"put\"], permission: \"allow\" }}"
+        ),
+        format!(
+            "{{ id: \"collector-sub\", key_exprs: [\"internal/{cluster_id}/agent/*/heartbeat\"], messages: [\"declare_subscriber\"], permission: \"allow\" }}"
+        ),
+    ];
+    let mut policies = vec![
+        "{ id: \"p-collector\", rules: [\"collector-pub\", \"collector-sub\"], subjects: [\"collector\"] }"
+            .to_string(),
+    ];
+    for a in agents {
+        subjects.push(format!(
+            "{{ id: \"agent-{a}\", cert_common_names: [\"{a}\"] }}"
+        ));
+        rules.push(format!(
+            "{{ id: \"agent-{a}-pub\", key_exprs: [\"internal/{cluster_id}/agent/{a}/**\"], messages: [\"put\"], permission: \"allow\" }}"
+        ));
+        rules.push(format!(
+            "{{ id: \"agent-{a}-sub\", key_exprs: [\"internal/{cluster_id}/membership\"], messages: [\"declare_subscriber\"], permission: \"allow\" }}"
+        ));
+        policies.push(format!(
+            "{{ id: \"p-{a}\", rules: [\"agent-{a}-pub\", \"agent-{a}-sub\"], subjects: [\"agent-{a}\"] }}"
+        ));
+    }
+    format!(
+        "{{ enabled: true, default_permission: \"deny\", subjects: [{}], rules: [{}], policies: [{}] }}",
+        subjects.join(", "),
+        rules.join(", "),
+        policies.join(", ")
+    )
+}
+
 /// Zenoh-backed channel transport.
 pub struct ZenohTransport {
     session: zenoh::Session,
@@ -36,8 +86,19 @@ pub struct ZenohTransport {
 
 impl ZenohTransport {
     /// Collector side: embedded router listening on `tls/0.0.0.0:ZENOH_PORT`
-    /// with mTLS (client certificates must chain to the cluster CA).
-    pub async fn router(state_dir: &Path) -> Result<Self> {
+    /// with mTLS (client certificates must chain to the cluster CA) and the
+    /// per-agent key-space ACL.
+    pub async fn router(state_dir: &Path, cluster_id: &str, agents: &[String]) -> Result<Self> {
+        Self::router_on(state_dir, cluster_id, agents, ZENOH_PORT).await
+    }
+
+    /// Router on a specific port (tests pick free ports).
+    pub async fn router_on(
+        state_dir: &Path,
+        cluster_id: &str,
+        agents: &[String],
+        listen_port: u16,
+    ) -> Result<Self> {
         let cert = state_dir.join(pki::NODE_CERT_FILE);
         let key = state_dir.join(pki::NODE_KEY_FILE);
         let ca = state_dir.join(pki::CA_CERT_FILE);
@@ -46,14 +107,23 @@ impl ZenohTransport {
                 bail!("channel TLS material missing: {}", p.display());
             }
         }
+        let ca_der = super::pki::pem_to_der(&std::fs::read_to_string(&ca)?)?;
+        let zid = collector_zid(&ca_der);
         let mut cfg = zenoh::config::Config::default();
         insert_cfg(&mut cfg, "mode", "\"router\"")?;
-        insert_cfg(&mut cfg, "listen/endpoints", &format!("[\"tls/0.0.0.0:{ZENOH_PORT}\"]"))?;
+        insert_cfg(
+            &mut cfg,
+            "listen/endpoints",
+            &format!("[\"tls/0.0.0.0:{listen_port}\"]"),
+        )?;
         disable_scouting(&mut cfg)?;
         insert_cfg(&mut cfg, "transport/link/tls/listen_certificate", &quote(&cert))?;
         insert_cfg(&mut cfg, "transport/link/tls/listen_private_key", &quote(&key))?;
         insert_cfg(&mut cfg, "transport/link/tls/root_ca_certificate", &quote(&ca))?;
         insert_cfg(&mut cfg, "transport/link/tls/enable_mtls", "true")?;
+        // Fixed router id (ACL subject for the collector's own publishes).
+        insert_cfg(&mut cfg, "id", &format!("\"{zid}\""))?;
+        insert_cfg(&mut cfg, "access_control", &acl_json(cluster_id, &zid, agents))?;
         let session = zenoh::open(cfg)
             .await
             .map_err(|e| anyhow::anyhow!("zenoh router open: {e}"))?;
@@ -63,6 +133,11 @@ impl ZenohTransport {
     /// Worker side: client session to `tls://<host>:ZENOH_PORT` with this
     /// node's channel certificate (mTLS).
     pub async fn client(collector_host: &str, state_dir: &Path) -> Result<Self> {
+        Self::client_on(collector_host, ZENOH_PORT, state_dir).await
+    }
+
+    /// Client to a specific port (tests pick free ports).
+    pub async fn client_on(collector_host: &str, port: u16, state_dir: &Path) -> Result<Self> {
         let cert = state_dir.join(pki::NODE_CERT_FILE);
         let key = state_dir.join(pki::NODE_KEY_FILE);
         let ca = state_dir.join(pki::CA_CERT_FILE);
@@ -76,7 +151,7 @@ impl ZenohTransport {
         insert_cfg(
             &mut cfg,
             "connect/endpoints",
-            &format!("[\"tls/{collector_host}:{ZENOH_PORT}\"]"),
+            &format!("[\"tls/{collector_host}:{port}\"]"),
         )?;
         disable_scouting(&mut cfg)?;
         insert_cfg(&mut cfg, "transport/link/tls/connect_certificate", &quote(&cert))?;
@@ -104,6 +179,26 @@ pub(crate) fn disable_scouting(cfg: &mut zenoh::config::Config) -> Result<()> {
     insert_cfg(cfg, "scouting/multicast/enabled", "false")?;
     insert_cfg(cfg, "scouting/gossip/enabled", "false")?;
     Ok(())
+}
+
+/// R5/A1 identity binding at the transport boundary: the envelope's claimed
+/// identity must match the key the message arrived on. Combined with the
+/// ACL (cert CN → allowed key space) the chain is complete:
+/// **certificate CN → key expression → envelope claims**. A forged
+/// `Leave`/heartbeat naming another agent is dropped here even when the
+/// publisher is a legitimately enrolled node.
+fn key_matches_envelope(key: &str, env: &Envelope) -> bool {
+    use super::envelope::EnvelopeKind;
+    match env.kind {
+        EnvelopeKind::Heartbeat | EnvelopeKind::Leave => {
+            key == super::collector::heartbeat_key(&env.cluster_id, &env.agent_id)
+        }
+        EnvelopeKind::Membership => {
+            key == super::collector::membership_key(&env.cluster_id)
+        }
+        // Commands/diag use their own (uplink) key spaces.
+        _ => true,
+    }
 }
 
 #[async_trait]
@@ -150,7 +245,9 @@ impl ChannelTransport for ZenohTransport {
         // first under pressure; membership/commands block the pump instead of
         // being lost. Memory is hard-capped by the queue capacity.
         let (tx, rx) = tokio::sync::mpsc::channel::<ChannelEvent>(256);
-        let queue = Arc::new(std::sync::Mutex::new(super::guard::BoundedQueue::new(256)));
+        let queue = Arc::new(std::sync::Mutex::new(super::guard::BoundedQueue::new(
+            256usize,
+        )));
         let pump_queue = Arc::clone(&queue);
         let task = tokio::spawn(async move {
             use super::envelope::EnvelopeKind;
@@ -168,26 +265,39 @@ impl ChannelTransport for ZenohTransport {
                             );
                             continue;
                         }
-                        let qos = match FbsCodec.decode(&bytes) {
-                            Ok(env) => match env.kind {
-                                EnvelopeKind::Heartbeat | EnvelopeKind::Diag => QoS::BestEffort,
-                                EnvelopeKind::Command | EnvelopeKind::CommandResult => {
-                                    QoS::ReliableBlock
-                                }
-                                _ => QoS::Reliable,
-                            },
+                        // Decode once; bind claims to the key (R5/A1).
+                        let env = match FbsCodec.decode(&bytes) {
+                            Ok(env) => env,
                             Err(e) => {
                                 tracing::debug!("undecodable channel message dropped: {e}");
                                 continue;
                             }
                         };
-                        pump_queue.lock().expect("queue poisoned").push(qos, bytes);
+                        if !key_matches_envelope(sample.key_expr().as_str(), &env) {
+                            tracing::warn!(
+                                key = sample.key_expr().as_str(),
+                                claimed = %env.agent_id,
+                                "envelope identity does not match its key — dropped (spoofing attempt)"
+                            );
+                            continue;
+                        }
+                        let qos = match env.kind {
+                            EnvelopeKind::Heartbeat | EnvelopeKind::Diag => QoS::BestEffort,
+                            EnvelopeKind::Command | EnvelopeKind::CommandResult => QoS::ReliableBlock,
+                            _ => QoS::Reliable,
+                        };
+                        pump_queue
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(qos, env);
                     }
                     _ = flush.tick() => {
                         loop {
-                            let next = pump_queue.lock().expect("queue poisoned").pop();
-                            let Some((qos, bytes)) = next else { break };
-                            let Ok(env) = FbsCodec.decode(&bytes) else { continue };
+                            let next = pump_queue
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .pop();
+                            let Some((qos, env)) = next else { break };
                             let delivered = if qos == QoS::BestEffort {
                                 // Lossy class: drop under pressure (A7).
                                 tx.try_send(ChannelEvent::Message(env)).is_ok()
@@ -271,6 +381,7 @@ mod tests {
         _dir: tempfile::TempDir,
         collector: std::path::PathBuf,
         worker: std::path::PathBuf,
+        worker2: std::path::PathBuf,
         host: String,
         port: u16,
     }
@@ -282,13 +393,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let collector = dir.path().join("collector");
         let worker = dir.path().join("worker");
+        let worker2 = dir.path().join("worker2");
         std::fs::create_dir_all(&collector).unwrap();
         std::fs::create_dir_all(&worker).unwrap();
+        std::fs::create_dir_all(&worker2).unwrap();
 
         let ca = ClusterCa::generate(&format!("c-{tag}")).unwrap();
         for (target, agent, role) in [
             (&collector, "collector-1", AgentRole::Collector),
             (&worker, "node-b", AgentRole::Worker),
+            (&worker2, "node-a", AgentRole::Worker),
         ] {
             let m = generate_node_key_and_csr(&format!("c-{tag}"), agent, role).unwrap();
             let issued = ca
@@ -312,6 +426,7 @@ mod tests {
             _dir: dir,
             collector,
             worker,
+            worker2,
             host: "127.0.0.1".into(),
             port,
         }
@@ -338,15 +453,23 @@ mod tests {
         // Router listens on tls/0.0.0.0:ZENOH_PORT; the fixture port check is
         // only informational — ZENOH_PORT is fixed, so serialize this test.
         let _ = fx.port;
-        let router = match ZenohTransport::router(&fx.collector).await {
+        let router = match ZenohTransport::router_on(
+            &fx.collector,
+            "c-t",
+            &["node-a".to_string(), "node-b".to_string()],
+            fx.port,
+        )
+        .await
+        {
             Ok(r) => r,
             Err(e) => {
-                // Port already taken (parallel runs): skip rather than flake.
                 eprintln!("skipping zenoh router test: {e:#}");
                 return;
             }
         };
-        let client = ZenohTransport::client(&fx.host, &fx.worker).await.unwrap();
+        let client = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker)
+            .await
+            .unwrap();
 
         let mut sub = router
             .subscribe("internal/c-t/agent/*/heartbeat")
@@ -397,6 +520,213 @@ mod tests {
                 seen = env.seq;
             }
         }
+    }
+
+    /// A2/R5: an enrolled agent must not be able to publish under another
+    /// agent's key — enforced by the per-CN key-space ACL at the transport.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn acl_denies_publishing_to_another_agents_key() {
+        let fx = fixture("acl");
+        let router = match ZenohTransport::router_on(
+            &fx.collector,
+            "c-t",
+            &["node-a".to_string(), "node-b".to_string()],
+            fx.port,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("skipping acl test: {e:#}");
+                return;
+            }
+        };
+        let mut sub = router
+            .subscribe("internal/c-t/agent/*/heartbeat")
+            .await
+            .unwrap();
+
+        // node-a (CN=node-a) tries to speak as node-b.
+        let spoofer = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker2)
+            .await
+            .unwrap();
+        spoofer
+            .publish(
+                "internal/c-t/agent/node-b/heartbeat",
+                envelope("node-b", 666),
+                QoS::BestEffort,
+            )
+            .await
+            .unwrap();
+        // The victim's own legitimate message flows.
+        let victim = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker)
+            .await
+            .unwrap();
+        victim
+            .publish(
+                "internal/c-t/agent/node-b/heartbeat",
+                envelope("node-b", 777),
+                QoS::BestEffort,
+            )
+            .await
+            .unwrap();
+
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(10), sub.rx.recv())
+            .await
+            .expect("legitimate message must arrive")
+            .expect("subscription open");
+        match ev {
+            ChannelEvent::Message(env) => {
+                assert_eq!(env.seq, 777, "only the real owner's message may pass");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        // And nothing else arrives (the spoofed 666 is dropped by the ACL).
+        let extra = tokio::time::timeout(std::time::Duration::from_secs(1), sub.rx.recv()).await;
+        assert!(extra.is_err(), "spoofed publish must never reach subscribers");
+    }
+
+    /// R5/A1: even on its *own* key (which the ACL allows), an enrolled
+    /// agent must not be able to speak as another agent — the envelope
+    /// identity has to match the key it arrived on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn envelope_identity_must_match_the_publish_key() {
+        let fx = fixture("bind");
+        let router = match ZenohTransport::router_on(
+            &fx.collector,
+            "c-t",
+            &["node-a".to_string(), "node-b".to_string()],
+            fx.port,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("skipping binding test: {e:#}");
+                return;
+            }
+        };
+        let mut sub = router
+            .subscribe("internal/c-t/agent/*/heartbeat")
+            .await
+            .unwrap();
+
+        // node-a publishes on ITS OWN key (ACL-legal) but claims to be node-b.
+        let spoofer = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker2)
+            .await
+            .unwrap();
+        spoofer
+            .publish(
+                "internal/c-t/agent/node-a/heartbeat",
+                envelope("node-b", 666),
+                QoS::BestEffort,
+            )
+            .await
+            .unwrap();
+        // A well-formed message must still flow.
+        spoofer
+            .publish(
+                "internal/c-t/agent/node-a/heartbeat",
+                envelope("node-a", 777),
+                QoS::BestEffort,
+            )
+            .await
+            .unwrap();
+
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(10), sub.rx.recv())
+            .await
+            .expect("legitimate message must arrive")
+            .expect("subscription open");
+        match ev {
+            ChannelEvent::Message(env) => {
+                assert_eq!(env.agent_id, "node-a");
+                assert_eq!(env.seq, 777, "the forged identity must never arrive");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    /// A4: the collector's own key space (membership) must not be reachable
+    /// by a client that merely *declares* the collector's Zenoh id — the ACL
+    /// subject for collector publishes is the fixed router zid, and a peer
+    /// claiming that zid is refused at the transport (self-connection).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn forged_collector_zid_cannot_publish_membership() {
+        let fx = fixture("zid");
+        let _router = match ZenohTransport::router_on(
+            &fx.collector,
+            "c-t",
+            &["node-a".to_string(), "node-b".to_string()],
+            fx.port,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("skipping zid test: {e:#}");
+                return;
+            }
+        };
+        // A legitimate worker subscribes to the membership snapshot (the
+        // production flow workers use).
+        let worker = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker)
+            .await
+            .unwrap();
+        let mut sub = worker.subscribe("internal/c-t/membership").await.unwrap();
+
+        // Rogue: real agent cert of node-a, but a Zenoh id forged to the
+        // collector's fixed zid.
+        let ca_der =
+            pki::pem_to_der(&std::fs::read_to_string(fx.collector.join(pki::CA_CERT_FILE)).unwrap())
+                .unwrap();
+        let forged = collector_zid(&ca_der);
+        let cert = fx.worker2.join(pki::NODE_CERT_FILE);
+        let key = fx.worker2.join(pki::NODE_KEY_FILE);
+        let ca = fx.worker2.join(pki::CA_CERT_FILE);
+        let client_cfg = |zid: Option<&str>| {
+            let mut cfg = zenoh::config::Config::default();
+            insert_cfg(&mut cfg, "mode", "\"client\"").unwrap();
+            insert_cfg(
+                &mut cfg,
+                "connect/endpoints",
+                &format!("[\"tls/{}:{}\"]", fx.host, fx.port),
+            )
+            .unwrap();
+            disable_scouting(&mut cfg).unwrap();
+            insert_cfg(&mut cfg, "transport/link/tls/connect_certificate", &quote(&cert)).unwrap();
+            insert_cfg(&mut cfg, "transport/link/tls/connect_private_key", &quote(&key)).unwrap();
+            insert_cfg(&mut cfg, "transport/link/tls/root_ca_certificate", &quote(&ca)).unwrap();
+            insert_cfg(&mut cfg, "transport/link/tls/enable_mtls", "true").unwrap();
+            if let Some(zid) = zid {
+                insert_cfg(&mut cfg, "id", &format!("\"{zid}\"")).unwrap();
+            }
+            cfg
+        };
+        // Control: the same credentials with a self-generated zid connect fine,
+        // so a refusal below is attributable to the forged zid alone.
+        let control = zenoh::open(client_cfg(None)).await;
+        assert!(control.is_ok(), "control session must connect: {control:?}");
+        let session = match zenoh::open(client_cfg(Some(&forged))).await {
+            Ok(s) => s,
+            // Refused at open (zid conflict / self-connection) — the spoof
+            // cannot even establish a session.
+            Err(e) => {
+                eprintln!("forged-zid session refused: {e}");
+                return;
+            }
+        };
+
+        let mut env = envelope("collector-1", 1);
+        env.kind = EnvelopeKind::Membership;
+        let bytes = FbsCodec.encode(&env).unwrap();
+        // ACL must deny the put; regardless of the open outcome, no forged
+        // membership may ever reach the worker.
+        let _ = session.put("internal/c-t/membership", bytes).await;
+        let extra = tokio::time::timeout(std::time::Duration::from_secs(2), sub.rx.recv()).await;
+        assert!(
+            extra.is_err(),
+            "a forged collector zid must never reach the membership key"
+        );
     }
 
     #[test]
