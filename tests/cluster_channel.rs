@@ -5,10 +5,9 @@ use amiterra::cluster::collector::{membership_key, Collector, CollectorEffect};
 use amiterra::cluster::envelope::{Envelope, EnvelopeKind};
 use amiterra::cluster::identity::{AgentRole, ClusterIdentity};
 use amiterra::cluster::membership::{ClusterMembership, Presence};
-use amiterra::cluster::codec::{encode_payload, envelope, MembershipPayload};
+use amiterra::cluster::codec::envelope;
 use amiterra::cluster::transport::{ChannelEvent, ChannelTransport, MockTransport, QoS};
 use amiterra::cluster::worker::{Worker, WorkerState};
-use std::time::Duration;
 use tempfile::tempdir;
 
 fn collector_id() -> ClusterIdentity {
@@ -54,7 +53,7 @@ async fn positive_heartbeat_then_membership_roundtrip() {
 
 #[tokio::test]
 async fn negative_foreign_cluster_rejected() {
-    let d = tempdir().unwrap();
+    let _d = tempdir().unwrap();
     let mut col = Collector::new(collector_id(), 1);
     col.accept_join("n2", AgentRole::Worker).unwrap();
     let other = ClusterIdentity::worker("other-cluster", "n2", "e", "n1");
@@ -93,7 +92,7 @@ async fn negative_worker_cannot_publish_membership() {
         1,
         1000,
         0,
-        encode_payload(&MembershipPayload { membership: m }).unwrap(),
+        amiterra::cluster::fbs_wire::encode_membership(&m),
     );
     t.publish(&membership_key("c-e2e"), env.clone(), QoS::Reliable)
         .await

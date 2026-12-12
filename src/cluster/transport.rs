@@ -5,7 +5,6 @@
 //! deterministic in-memory bus for unit/integration tests.
 
 use async_trait::async_trait;
-use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -95,7 +94,7 @@ impl MockTransport {
 
     /// Test helper: inject an inbound message for subscribers of `key`.
     pub async fn inject(&self, key: &str, env: Envelope) {
-        let mut inner = self.inner.lock().await;
+        let inner = self.inner.lock().await;
         for (prefix, tx) in &inner.subs {
             if key.starts_with(prefix.as_str()) {
                 let _ = tx.try_send(ChannelEvent::Message(env.clone()));
@@ -121,19 +120,6 @@ impl ChannelTransport for MockTransport {
         let (tx, rx) = tokio::sync::mpsc::channel(64);
         self.inner.lock().await.subs.push((key.to_string(), tx));
         Ok(TransportSubscription { rx, _close: None })
-    }
-}
-
-/// Simple in-process peer registry keyed by cluster_id — used by collector/
-/// worker tests to wire two transports without Zenoh.
-#[derive(Default)]
-pub struct BusRegistry {
-    routes: Mutex<HashMap<String, Vec<String>>>,
-}
-
-impl BusRegistry {
-    pub fn new() -> Self {
-        Self::default()
     }
 }
 

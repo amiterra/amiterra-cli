@@ -3,10 +3,9 @@
 //! deterministic default; `.fbs` schemas in `schemas/cluster/v1/` document
 //! the FlatBuffers contract for the Zenoh payload adapter.
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Serialize};
 
 use crate::cluster::envelope::{Envelope, EnvelopeKind, SchemaVersion};
-use crate::cluster::membership::ClusterMembership;
 
 /// Version reported in every envelope (`SchemaVersion::V1`).
 pub const CODEC_SCHEMA: SchemaVersion = SchemaVersion::V1;
@@ -110,13 +109,6 @@ pub fn envelope(
         ttl_ms,
         payload,
     }
-}
-
-/// Membership payload: ordering truth stays in Envelope; these fields
-/// mirror epoch/seq for autonomous cache snapshots (0038 §3.2).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MembershipPayload {
-    pub membership: ClusterMembership,
 }
 
 #[cfg(test)]

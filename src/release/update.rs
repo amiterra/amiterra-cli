@@ -574,7 +574,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn materialize_bundle_accepts_dirs_and_tarballs() {
         let dir = tempfile::tempdir().unwrap();
         let bundle_dir = dir.path().join("bundle");
@@ -599,6 +598,7 @@ mod tests {
         assert!(extracted.join("bundle/x").exists() || extracted.join("x").exists());
     }
 
+    #[test]
     fn install_from_verified_dir_and_rollback() {
         let sk = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
         let ks = test_keyset(&sk);

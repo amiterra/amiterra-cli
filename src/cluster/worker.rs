@@ -286,7 +286,6 @@ pub async fn run_heartbeat_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cluster::collector::membership_key;
     use crate::cluster::transport::MockTransport;
 
     fn worker() -> Worker {

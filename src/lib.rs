@@ -17,6 +17,7 @@ pub mod envelope_generated;
 pub mod bootstrap_generated;
 #[path = "cluster/fbs/payloads_generated.rs"]
 pub mod payloads_generated;
+#[allow(unused_imports)]
 #[path = "cluster/fbs/uplink_generated.rs"]
 pub mod uplink_generated;
 

@@ -115,6 +115,8 @@ mod tests {
 
     #[test]
     fn struct_with_secret_is_redacted_in_debug() {
+        // Fields are observed through the derived Debug output only.
+        #[allow(dead_code)]
         #[derive(Debug)]
         struct Cfg {
             name: String,
