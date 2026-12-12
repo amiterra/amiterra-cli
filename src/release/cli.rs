@@ -92,7 +92,7 @@ pub fn handle_update(mut args: UpdateArgs) -> Result<()> {
 
     if let Some(bundle) = args.from {
         // Air-gapped installs accept a tarball as well as a directory
-        // (TD 0012 п.6): everything is verified offline against the keyset.
+        // (TD 0012 item 6): everything is verified offline against the keyset.
         let dir = crate::release::update::materialize_bundle(&bundle)?;
         if args.dry_run {
             let m = crate::release::update::verify_only(&keyset, &dir)?;

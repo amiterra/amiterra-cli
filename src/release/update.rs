@@ -102,7 +102,7 @@ pub fn install_from_dir_only(
 }
 
 /// Accept a release bundle as a directory or a tarball (`.tar`, `.tar.gz`,
-/// `.tgz`) — the air-gapped / DR path (TD 0012 п.6). Tarballs are extracted
+/// `.tgz`) — the air-gapped / DR path (TD 0012 item 6). Tarballs are extracted
 /// to a temporary directory whose lifetime is the caller's install call.
 pub fn materialize_bundle(from: &Path) -> Result<std::path::PathBuf> {
     if from.is_dir() {
@@ -128,7 +128,7 @@ pub fn materialize_bundle(from: &Path) -> Result<std::path::PathBuf> {
     Ok(out)
 }
 
-/// TUF-lite freshness gate for every install path (TD 0012 п.1): the manifest
+/// TUF-lite freshness gate for every install path (TD 0012 item 1): the manifest
 /// must be unexpired and must advance the stored sequence.
 fn check_install_freshness(
     manifest: &crate::release::manifest::ReleaseManifest,
@@ -214,7 +214,7 @@ fn install_from_dir_inner(
             let previous = store.current.clone();
             check_install_freshness(&manifest, &store)?;
             // TUF-lite: keep the accepted sequence (rollback protection) and
-            // append to the transparency log (TD 0012 п.1/п.3).
+            // append to the transparency log (TD 0012 items 1/3).
             if let Some(seq) = manifest.sequence {
                 store.record_sequence(seq);
             }
@@ -446,7 +446,7 @@ pub fn verify_only(keyset: &VendorKeyset, dir: &Path) -> Result<ReleaseManifest>
 }
 
 /// Verify + TUF-lite freshness/monotonicity against the last accepted
-/// sequence (TD 0012 п.1).
+/// sequence (TD 0012 item 1).
 pub fn verify_only_fresh(
     keyset: &VendorKeyset,
     dir: &Path,

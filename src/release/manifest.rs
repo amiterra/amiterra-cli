@@ -25,11 +25,11 @@ pub struct ReleaseManifest {
     pub prev_version: Option<String>,
     #[serde(default)]
     pub yanked: bool,
-    /// TUF-lite freshness (TD 0012 п.1): manifest expiry, unix ms UTC.
+    /// TUF-lite freshness (TD 0012 item 1): manifest expiry, unix ms UTC.
     /// `None` = no expiry (only for legacy manifests).
     #[serde(default)]
     pub expires_at_utc: Option<u64>,
-    /// TUF-lite monotonicity (TD 0012 п.1): strictly increasing release
+    /// TUF-lite monotonicity (TD 0012 item 1): strictly increasing release
     /// sequence per channel. `None` = legacy manifest without a sequence.
     #[serde(default)]
     pub sequence: Option<u64>,

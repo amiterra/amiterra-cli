@@ -14,7 +14,7 @@ pub const STORE_SCHEMA: &str = "amiterra.update.store/v1";
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UpdateStore {
     /// Highest release sequence accepted on this host (TUF-lite rollback
-    /// protection, TD 0012 п.1).
+    /// protection, TD 0012 item 1).
     #[serde(default)]
     pub last_sequence: Option<u64>,
     pub schema: String,

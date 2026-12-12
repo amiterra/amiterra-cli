@@ -1,4 +1,4 @@
-//! Release transparency log (TD 0012 п.3).
+//! Release transparency log (TD 0012 item 3).
 //!
 //! Every release the host *accepts* is appended to a local, hash-chained,
 //! append-only log. The chain makes after-the-fact tampering evident: each
