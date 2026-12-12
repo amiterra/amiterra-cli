@@ -35,26 +35,36 @@ pub fn collector_zid(ca_der: &[u8]) -> String {
     super::pki::hex_sha256(ca_der)[..32].to_string()
 }
 
-/// Per-agent key-space ACL (A2/R5): a session whose TLS certificate CN is
-/// `agent_id` may publish only under its own `internal/{cluster}/agent/{id}/**`
-/// and subscribe the membership snapshot; the collector (matched by its fixed
-/// zid) owns `membership` and the heartbeat subscriptions. Everything else is
-/// denied at the transport — spoofing another agent's key is impossible even
-/// for an enrolled node.
+/// Per-agent key-space ACL (A2/R5), flow-scoped. Zenoh checks a message at
+/// the *receiver's* transport on egress too, so each subject needs both
+/// directions spelled out:
+/// - ingress `put` in its own `internal/{cluster}/agent/{id}/**` only — an
+///   enrolled node can never publish into another agent's space or into
+///   `membership` (spoofing another agent's key is impossible);
+/// - ingress `declare_subscriber` on `membership` — it may ask for the
+///   snapshot;
+/// - egress `put` on `membership` — the collector's snapshot may actually be
+///   delivered to it (an egress-denied key would silently starve workers).
+/// The collector (matched by its fixed router zid) owns `membership` on
+/// ingress and the heartbeat space on egress. Everything else is denied at
+/// the transport.
 fn acl_json(cluster_id: &str, collector_zid: &str, agents: &[String]) -> String {
     let mut subjects = vec![format!(
         "{{ id: \"collector\", zids: [\"{collector_zid}\"] }}"
     )];
     let mut rules = vec![
         format!(
-            "{{ id: \"collector-pub\", key_exprs: [\"internal/{cluster_id}/membership\"], messages: [\"put\"], permission: \"allow\" }}"
+            "{{ id: \"collector-pub\", key_exprs: [\"internal/{cluster_id}/membership\"], messages: [\"put\"], flows: [\"ingress\"], permission: \"allow\" }}"
         ),
         format!(
-            "{{ id: \"collector-sub\", key_exprs: [\"internal/{cluster_id}/agent/*/heartbeat\"], messages: [\"declare_subscriber\"], permission: \"allow\" }}"
+            "{{ id: \"collector-sub\", key_exprs: [\"internal/{cluster_id}/agent/*/heartbeat\"], messages: [\"declare_subscriber\"], flows: [\"ingress\"], permission: \"allow\" }}"
+        ),
+        format!(
+            "{{ id: \"collector-recv\", key_exprs: [\"internal/{cluster_id}/agent/*/heartbeat\"], messages: [\"put\"], flows: [\"egress\"], permission: \"allow\" }}"
         ),
     ];
     let mut policies = vec![
-        "{ id: \"p-collector\", rules: [\"collector-pub\", \"collector-sub\"], subjects: [\"collector\"] }"
+        "{ id: \"p-collector\", rules: [\"collector-pub\", \"collector-sub\", \"collector-recv\"], subjects: [\"collector\"] }"
             .to_string(),
     ];
     for a in agents {
@@ -62,13 +72,16 @@ fn acl_json(cluster_id: &str, collector_zid: &str, agents: &[String]) -> String 
             "{{ id: \"agent-{a}\", cert_common_names: [\"{a}\"] }}"
         ));
         rules.push(format!(
-            "{{ id: \"agent-{a}-pub\", key_exprs: [\"internal/{cluster_id}/agent/{a}/**\"], messages: [\"put\"], permission: \"allow\" }}"
+            "{{ id: \"agent-{a}-pub\", key_exprs: [\"internal/{cluster_id}/agent/{a}/**\"], messages: [\"put\"], flows: [\"ingress\"], permission: \"allow\" }}"
         ));
         rules.push(format!(
-            "{{ id: \"agent-{a}-sub\", key_exprs: [\"internal/{cluster_id}/membership\"], messages: [\"declare_subscriber\"], permission: \"allow\" }}"
+            "{{ id: \"agent-{a}-sub\", key_exprs: [\"internal/{cluster_id}/membership\"], messages: [\"declare_subscriber\"], flows: [\"ingress\"], permission: \"allow\" }}"
+        ));
+        rules.push(format!(
+            "{{ id: \"agent-{a}-recv\", key_exprs: [\"internal/{cluster_id}/membership\"], messages: [\"put\"], flows: [\"egress\"], permission: \"allow\" }}"
         ));
         policies.push(format!(
-            "{{ id: \"p-{a}\", rules: [\"agent-{a}-pub\", \"agent-{a}-sub\"], subjects: [\"agent-{a}\"] }}"
+            "{{ id: \"p-{a}\", rules: [\"agent-{a}-pub\", \"agent-{a}-sub\", \"agent-{a}-recv\"], subjects: [\"agent-{a}\"] }}"
         ));
     }
     format!(
@@ -256,10 +269,13 @@ impl ChannelTransport for ZenohTransport {
             loop {
                 tokio::select! {
                     sample = subscriber.recv_async() => {
-                        let Ok(sample) = sample else { break };
+                        let Ok(sample) = sample else {
+                            tracing::warn!("channel subscription ended — reconnecting");
+                            break
+                        };
                         let bytes = sample.payload().to_bytes().into_owned();
                         if bytes.len() > crate::cluster::bootstrap::MAX_FRAME {
-                            tracing::debug!(
+                            tracing::warn!(
                                 "oversized channel message ({} bytes) dropped",
                                 bytes.len()
                             );
@@ -269,7 +285,7 @@ impl ChannelTransport for ZenohTransport {
                         let env = match FbsCodec.decode(&bytes) {
                             Ok(env) => env,
                             Err(e) => {
-                                tracing::debug!("undecodable channel message dropped: {e}");
+                                tracing::warn!("undecodable channel message dropped: {e}");
                                 continue;
                             }
                         };
@@ -519,6 +535,114 @@ mod tests {
                 assert!(env.seq > seen, "messages must stay ordered");
                 seen = env.seq;
             }
+        }
+    }
+
+    /// R7/R8: the collector's membership snapshot must reach subscribed
+    /// workers — collector (router session, fixed zid subject) publishes on
+    /// the membership key, the worker (cert-CN subject) has it subscribed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collector_membership_reaches_subscribed_workers() {
+        let fx = fixture("memb");
+        let router = match ZenohTransport::router_on(
+            &fx.collector,
+            "c-t",
+            &["node-a".to_string(), "node-b".to_string()],
+            fx.port,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("skipping membership test: {e:#}");
+                return;
+            }
+        };
+        let worker = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker)
+            .await
+            .unwrap();
+        let mut sub = worker
+            .subscribe("internal/c-t/membership")
+            .await
+            .unwrap();
+        // Let the declaration reach the router before publishing (pub/sub
+        // drops messages published before the subscriber registers).
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        let mut env = envelope("collector-1", 1);
+        env.kind = EnvelopeKind::Membership;
+        router
+            .publish("internal/c-t/membership", env, QoS::Reliable)
+            .await
+            .unwrap();
+
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(10), sub.rx.recv())
+            .await
+            .expect("membership snapshot must arrive over zenoh")
+            .expect("subscription open");
+        match ev {
+            ChannelEvent::Message(env) => {
+                assert_eq!(env.agent_id, "collector-1");
+                assert_eq!(env.kind, EnvelopeKind::Membership);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    /// R8/R14: a router rebuild (ACL hot reload, 0038 §6.2) drops every
+    /// session — the worker's subscription must survive the reconnect and
+    /// still receive the snapshot the collector republishes afterwards,
+    /// even when the first declaration raced ahead of the ACL entry.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn membership_survives_router_rebuild() {
+        let fx = fixture("rebu");
+        // Phase 1: the router's ACL does NOT know node-b yet (the e2e race:
+        // the worker connects before the enrollment registry rebuild).
+        let router =
+            match ZenohTransport::router_on(&fx.collector, "c-t", &["node-a".to_string()], fx.port)
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("skipping rebuild test: {e:#}");
+                    return;
+                }
+            };
+        let worker = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker)
+            .await
+            .unwrap();
+        let mut sub = worker
+            .subscribe("internal/c-t/membership")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        // Phase 2: rebuild the router with node-b enrolled (ACL reload) and
+        // publish the snapshot — the subscription must recover.
+        drop(router);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let router2 = ZenohTransport::router_on(
+            &fx.collector,
+            "c-t",
+            &["node-a".to_string(), "node-b".to_string()],
+            fx.port,
+        )
+        .await
+        .expect("router rebuilds");
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let mut env = envelope("collector-1", 7);
+        env.kind = EnvelopeKind::Membership;
+        router2
+            .publish("internal/c-t/membership", env, QoS::Reliable)
+            .await
+            .unwrap();
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(15), sub.rx.recv())
+            .await
+            .expect("snapshot after rebuild must arrive")
+            .expect("subscription open");
+        match ev {
+            ChannelEvent::Message(env) => assert_eq!(env.seq, 7),
+            other => panic!("unexpected event: {other:?}"),
         }
     }
 

@@ -646,7 +646,10 @@ roles:
         if crate::cluster::runtime::spawn_if_configured(dbg) {
             info!("cluster agent channel started (see `ami cluster status`)");
         } else {
-            info!("cluster identity file absent — agent channel idle");
+            // init/join write the identity file after this daemon starts —
+            // pick the channel up the moment it appears.
+            info!("cluster identity file absent — watching for it");
+            crate::cluster::runtime::spawn_when_identity_appears();
         }
     }
 

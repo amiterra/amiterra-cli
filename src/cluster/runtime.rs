@@ -166,10 +166,19 @@ pub async fn run_worker_channel(
                 continue;
             }
         };
-        let mut sub = transport
+        let mut sub = match transport
             .subscribe(&crate::cluster::collector::membership_key(&id.cluster_id))
             .await
-            .ok();
+        {
+            Ok(s) => {
+                tracing::info!("channel membership subscription established");
+                Some(s)
+            }
+            Err(e) => {
+                tracing::warn!("channel membership subscribe failed: {e:#}");
+                None
+            }
+        };
 
         let mut tick = tokio::time::interval(interval);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -227,8 +236,17 @@ pub async fn run_worker_channel(
                 ev = recv_event(&mut sub) => {
                     match ev {
                         Some(crate::cluster::transport::ChannelEvent::Message(env)) => {
+                            use crate::cluster::envelope::EnvelopeKind;
+                            let kind = env.kind;
+                            let claimed = env.agent_id.clone();
                             if let Err(e) = worker.handle_inbound(&env) {
+                                tracing::warn!(kind = ?kind, %claimed, "channel inbound rejected: {e}");
                                 debug.log(&format!("inbound rejected: {e}"));
+                            } else if kind == EnvelopeKind::Membership {
+                                tracing::info!(
+                                    agents = worker.membership().map(|m| m.agents.len()).unwrap_or(0),
+                                    "membership snapshot cached from collector"
+                                );
                             }
                         }
                         // Subscription died with its transport: reconnect.
@@ -329,6 +347,12 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
     let enrolled_path = state_dir.join(crate::cluster::bootstrap::ENROLLED_IDS_FILE);
     'router: loop {
         let agents = crate::cluster::bootstrap::load_enrolled_ids(state_dir);
+        // The enrollment registry is the join authority (certificates are
+        // only issued into it): join new agents, drop revoked ones.
+        collector.sync_enrolled(&agents);
+        // (Re)building the router drops every session — republish the
+        // snapshot so reconnecting workers cannot miss it (≤5 min refresh).
+        collector.force_republish();
         let transport =
             match crate::cluster::zenoh_transport::ZenohTransport::router_on(
                 state_dir,
@@ -345,11 +369,26 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
                     continue 'router;
                 }
             };
-        let mut sub = transport
+        let mut sub = match transport
             .subscribe(&crate::cluster::collector::heartbeat_prefix(&id.cluster_id))
             .await
-            .ok();
+        {
+            Ok(s) => {
+                tracing::info!("channel heartbeat subscription established");
+                Some(s)
+            }
+            Err(e) => {
+                tracing::warn!("channel heartbeat subscribe failed: {e:#}");
+                None
+            }
+        };
         let registry_stamp = std::fs::metadata(&enrolled_path).ok().and_then(|m| m.modified().ok());
+        // Grace window after a (re)build: sessions are reconnecting and
+        // re-declaring their subscriptions, and a snapshot published before
+        // the declarations land would be lost to the 5-min refresh cap.
+        // Republish on every tick until the window closes.
+        let rebuild_grace =
+            std::time::Instant::now() + crate::cluster::collector::MEMBERSHIP_REBUILD_GRACE;
 
         let mut tick = tokio::time::interval(interval);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -363,6 +402,9 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
                         tracing::info!("channel enrollment registry changed; rebuilding router ACL");
                         break;
                     }
+                if std::time::Instant::now() < rebuild_grace {
+                    collector.force_republish();
+                }
                 if crate::cluster::cli::debug_enabled() {
                     debug.enable();
                 } else {
@@ -466,12 +508,7 @@ pub fn spawn_if_configured(debug: DebugSwitch) -> bool {
         Ok(None) => false,
         Ok(Some(file)) => match file.to_identity() {
             Ok(id) => {
-                let interval = Duration::from_secs(HEARTBEAT_INTERVAL_SECS);
-                if id.is_collector() {
-                    tokio::spawn(run_collector_channel(id, debug, interval));
-                } else {
-                    tokio::spawn(run_worker_channel(id, debug, interval));
-                }
+                spawn_role(id, debug);
                 true
             }
             Err(e) => {
@@ -483,6 +520,40 @@ pub fn spawn_if_configured(debug: DebugSwitch) -> bool {
             tracing::error!("cluster identity file unreadable: {e}");
             false
         }
+    }
+}
+
+/// The init/join flows write the identity file *after* this daemon is already
+/// running (the cluster id is probed from the Kubernetes API first). Watch for
+/// the file and start the channel the moment it appears.
+pub fn spawn_when_identity_appears() {
+    tokio::spawn(async {
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            match ClusterIdentityFile::load_default() {
+                Ok(Some(file)) => match file.to_identity() {
+                    Ok(id) => {
+                        spawn_role(id, DebugSwitch::new(60));
+                        tracing::info!("cluster identity appeared — agent channel started");
+                        return;
+                    }
+                    Err(e) => tracing::debug!("cluster identity not ready yet: {e}"),
+                },
+                Ok(None) => {}
+                Err(e) => tracing::debug!("cluster identity file not readable yet: {e}"),
+            }
+        }
+    });
+}
+
+fn spawn_role(id: ClusterIdentity, debug: DebugSwitch) {
+    let interval = Duration::from_secs(HEARTBEAT_INTERVAL_SECS);
+    if id.is_collector() {
+        tokio::spawn(run_collector_channel(id, debug, interval));
+    } else {
+        tokio::spawn(run_worker_channel(id, debug, interval));
     }
 }
 

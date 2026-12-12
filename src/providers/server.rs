@@ -1453,11 +1453,16 @@ fn setup_channel_identity(node_config: &ClusterNodeConfig) -> Result<()> {
 }
 
 /// Where the identity file lives — mirrors `ClusterIdentityFile::load_default`
-/// priority so saves and loads always agree.
+/// priority so saves and loads always agree. System installs always use
+/// `/etc/amiterra` (created here): the join/init process and the systemd
+/// daemon do not share `$HOME`, so a home-relative path would silently
+/// diverge between writer and reader.
 fn identity_file_path() -> PathBuf {
     let etc = PathBuf::from("/etc/amiterra/cluster-identity.yaml");
-    if etc.parent().map(|p| p.exists()).unwrap_or(false) {
-        return etc;
+    if let Some(dir) = etc.parent() {
+        if dir.exists() || std::fs::create_dir_all(dir).is_ok() {
+            return etc;
+        }
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join(".amiterra/cluster-identity.yaml")

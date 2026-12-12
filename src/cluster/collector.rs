@@ -36,6 +36,10 @@ pub struct MemberState {
 /// Cadence cap for membership snapshots (0038 §5.2: event-driven, with a
 /// periodic refresh at most once per five minutes — never per tick).
 pub const MEMBERSHIP_REFRESH: Duration = Duration::from_secs(300);
+/// After a router (re)build, sessions reconnect and re-declare their
+/// subscriptions for a few seconds — republish the snapshot on every tick
+/// throughout this window so late declarers still receive it.
+pub const MEMBERSHIP_REBUILD_GRACE: Duration = Duration::from_secs(90);
 
 pub struct Collector {
     id: ClusterIdentity,
@@ -131,6 +135,30 @@ impl Collector {
         Ok(())
     }
 
+    /// Reconcile membership with the enrollment registry — the join
+    /// authority (certificates are only issued into it). Newly enrolled
+    /// agents are joined; agents missing from the registry (revoked) are
+    /// removed from membership.
+    pub fn sync_enrolled(&mut self, enrolled: &[String]) {
+        for id in enrolled {
+            if self.membership.agent(id).is_none() {
+                let _ = self.accept_join(id, crate::cluster::identity::AgentRole::Worker);
+            }
+        }
+        let gone: Vec<String> = self
+            .membership
+            .agents
+            .iter()
+            .map(|a| a.agent_id.clone())
+            .filter(|id| *id != self.membership.collector_agent_id && !enrolled.contains(id))
+            .collect();
+        for id in gone {
+            self.membership.mark_presence(&id, crate::cluster::membership::Presence::Left);
+            self.membership.remove_left(&id);
+            self.members.remove(&id);
+        }
+    }
+
     /// Handle inbound envelope (already mTLS-authenticated at transport).
     pub fn handle_inbound(&mut self, env: &Envelope) -> CollectorEffect {
         if env.cluster_id != self.id.cluster_id {
@@ -190,6 +218,14 @@ impl Collector {
         );
         self.membership.mark_presence(&env.agent_id, Presence::Recent);
         CollectorEffect::Accepted
+    }
+
+    /// Force the next [`Collector::tick`] to publish a membership snapshot
+    /// regardless of the refresh cap — used after a router rebuild, when
+    /// connected workers may have missed the last change-publish.
+    pub fn force_republish(&mut self) {
+        self.last_fingerprint = None;
+        self.last_publish = None;
     }
 
     /// Periodic tick: presence timeouts + membership republish (R8, §6.2).
@@ -317,6 +353,40 @@ mod tests {
         e.kind = EnvelopeKind::Leave;
         assert_eq!(c.handle_inbound(&e), CollectorEffect::Accepted);
         assert!(c.membership.agent("n2").is_none());
+    }
+
+    #[test]
+    fn force_republish_bypasses_the_refresh_cap() {
+        let mut c = Collector::new(ClusterIdentity::collector("c1", "n1", "tls://x:1"), 1);
+        let now = std::time::Instant::now();
+        assert!(c.tick(now).is_some(), "first snapshot publishes");
+        assert!(c.tick(now).is_none(), "no change within refresh — quiet");
+        c.force_republish();
+        assert!(c.tick(now).is_some(), "forced republish publishes again");
+    }
+
+    #[test]
+    fn sync_enrolled_joins_registry_agents_and_drops_revoked() {
+        let mut c = Collector::new(ClusterIdentity::collector("c1", "n1", "tls://x:1"), 1);
+        // Enrolled agents are joined by the registry alone (the join
+        // authority): their heartbeats must be accepted.
+        c.sync_enrolled(&["n2".into(), "n3".into()]);
+        assert!(c.membership.agent("n2").is_some());
+        assert_eq!(c.handle_inbound(&hb("n2", 1, 1)), CollectorEffect::Accepted);
+        // Idempotent re-sync changes nothing.
+        c.sync_enrolled(&["n2".into(), "n3".into()]);
+        assert_eq!(c.handle_inbound(&hb("n2", 1, 2)), CollectorEffect::Accepted);
+        // Revocation (registry entry gone) withdraws membership; further
+        // heartbeats are rejected as unknown.
+        c.sync_enrolled(&["n3".into()]);
+        assert!(c.membership.agent("n2").is_none());
+        assert!(matches!(
+            c.handle_inbound(&hb("n2", 1, 3)),
+            CollectorEffect::Rejected(_)
+        ));
+        // The collector itself is never dropped by the registry.
+        c.sync_enrolled(&[]);
+        assert!(c.membership.agent("n1").is_some());
     }
 
     #[test]

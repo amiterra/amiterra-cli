@@ -96,22 +96,31 @@ pub fn read_rss_bytes() -> Option<usize> {
     None
 }
 
-/// Simple leak detector: record RSS samples; flag growth beyond budget.
+/// Simple leak detector: baseline at the first sample, flag RSS *growth*
+/// beyond the budget (R18b). The daemon hosts more than the channel, so an
+/// absolute threshold would cry wolf forever — growth is the leak signal.
 #[derive(Debug)]
 pub struct RssWatch {
     budget: usize,
+    baseline: Option<usize>,
     peak: usize,
 }
 
 impl RssWatch {
     pub fn new(budget: usize) -> Self {
-        Self { budget, peak: 0 }
+        Self {
+            budget,
+            baseline: None,
+            peak: 0,
+        }
     }
 
-    /// Feed a sample (bytes). Returns true if over budget.
+    /// Feed a sample (bytes). Returns true when RSS grew over the budget
+    /// since the first sample.
     pub fn sample(&mut self, rss: usize) -> bool {
+        let base = *self.baseline.get_or_insert(rss);
         self.peak = self.peak.max(rss);
-        rss > self.budget
+        rss > base.saturating_add(self.budget)
     }
 
     pub fn peak(&self) -> usize {
@@ -144,8 +153,12 @@ mod tests {
     #[test]
     fn rss_watch_flags_growth() {
         let mut w = RssWatch::new(100);
+        // First sample is the baseline.
         assert!(!w.sample(50));
-        assert!(w.sample(150));
-        assert_eq!(w.peak(), 150);
+        // Growth within budget: quiet.
+        assert!(!w.sample(120));
+        // Growth beyond budget: leak signal.
+        assert!(w.sample(200));
+        assert_eq!(w.peak(), 200);
     }
 }
