@@ -376,6 +376,11 @@ xref:agent-channel.adoc[Cluster Agent Channel]).
   Toggle debug traces of inter-agent interactions without restarting the
   service. Traces never contain secrets.
 
+`ami cluster revoke <agent_id>`::
+  Control-plane node only: revoke a node's channel access immediately — its
+  certificate is blacklisted and its messages are dropped. To re-enroll a
+  reinstalled node, revoke its id first, then join again.
+
 == Global conventions
 
 [cols="1,3"]
