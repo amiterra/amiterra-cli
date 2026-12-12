@@ -350,7 +350,7 @@ mod tests {
         };
         let cfg = test_config(&fx);
         let mut agent = UplinkSession::open(&cfg, 9).await.expect("uplink opens");
-        let mut plat_metrics = platform
+        let plat_metrics = platform
             .declare_subscriber(fx.keys.metrics_publish())
             .await
             .unwrap();
@@ -418,11 +418,11 @@ mod tests {
         let mut agent = UplinkSession::open(&cfg, 7).await.expect("uplink opens");
 
         // Platform side: watch metrics + command-results; publish a command.
-        let mut plat_metrics = platform
+        let plat_metrics = platform
             .declare_subscriber(fx.keys.metrics_publish())
             .await
             .unwrap();
-        let mut plat_results = platform
+        let plat_results = platform
             .declare_subscriber(fx.keys.command_results())
             .await
             .unwrap();

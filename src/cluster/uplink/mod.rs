@@ -9,6 +9,7 @@
 //! - everything is **opt-in**: without explicit uplink configuration no
 //!   platform connection is ever opened.
 
+pub mod daemon;
 pub mod ledger;
 pub mod protocol;
 pub mod session;
@@ -27,6 +28,16 @@ impl UplinkKeys {
             tenant_id: tenant_id.into(),
             agent_id: agent_id.into(),
         }
+    }
+
+    /// Tenant this session speaks for.
+    pub fn tenant_id(&self) -> &str {
+        &self.tenant_id
+    }
+
+    /// Agent this session speaks for.
+    pub fn agent_id(&self) -> &str {
+        &self.agent_id
     }
 
     /// `platform/{tenant}/{agent}/metrics/**`

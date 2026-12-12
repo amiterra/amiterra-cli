@@ -650,6 +650,16 @@ roles:
         }
     }
 
+    // Platform uplink (Task 0012): opt-in — runs only when an uplink config
+    // exists; never blocks the channel (A11 command ledger lives there).
+    {
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        tokio::spawn(crate::cluster::uplink::daemon::run_uplink(epoch));
+    }
+
     // Declarative release reconciler (RuntimeRelease, V6). Starts immediately
     // and must not depend on kubelet readiness — updates are independent of
     // the tuning loop.
