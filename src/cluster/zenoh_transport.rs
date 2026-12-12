@@ -393,6 +393,10 @@ mod tests {
     };
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 
+    /// Router tests bind real TCP ports; serialize them so one fixture cannot
+    /// steal another's just-released free port (bind race → flaky failures).
+    static ROUTER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     struct Fixture {
         _dir: tempfile::TempDir,
         collector: std::path::PathBuf,
@@ -465,6 +469,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn zenoh_router_and_client_exchange_envelopes() {
+        let _router_guard = ROUTER_TEST_LOCK.lock().await;
         let fx = fixture("x");
         // Router listens on tls/0.0.0.0:ZENOH_PORT; the fixture port check is
         // only informational — ZENOH_PORT is fixed, so serialize this test.
@@ -478,10 +483,7 @@ mod tests {
         .await
         {
             Ok(r) => r,
-            Err(e) => {
-                eprintln!("skipping zenoh router test: {e:#}");
-                return;
-            }
+            Err(e) => panic!("test router must start: {e:#}"),
         };
         let client = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker)
             .await
@@ -543,6 +545,7 @@ mod tests {
     /// the membership key, the worker (cert-CN subject) has it subscribed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn collector_membership_reaches_subscribed_workers() {
+        let _router_guard = ROUTER_TEST_LOCK.lock().await;
         let fx = fixture("memb");
         let router = match ZenohTransport::router_on(
             &fx.collector,
@@ -553,10 +556,7 @@ mod tests {
         .await
         {
             Ok(r) => r,
-            Err(e) => {
-                eprintln!("skipping membership test: {e:#}");
-                return;
-            }
+            Err(e) => panic!("test router must start: {e:#}"),
         };
         let worker = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker)
             .await
@@ -595,6 +595,7 @@ mod tests {
     /// even when the first declaration raced ahead of the ACL entry.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn membership_survives_router_rebuild() {
+        let _router_guard = ROUTER_TEST_LOCK.lock().await;
         let fx = fixture("rebu");
         // Phase 1: the router's ACL does NOT know node-b yet (the e2e race:
         // the worker connects before the enrollment registry rebuild).
@@ -603,10 +604,7 @@ mod tests {
                 .await
             {
                 Ok(r) => r,
-                Err(e) => {
-                    eprintln!("skipping rebuild test: {e:#}");
-                    return;
-                }
+                Err(e) => panic!("test router must start: {e:#}"),
             };
         let worker = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker)
             .await
@@ -650,6 +648,7 @@ mod tests {
     /// agent's key — enforced by the per-CN key-space ACL at the transport.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn acl_denies_publishing_to_another_agents_key() {
+        let _router_guard = ROUTER_TEST_LOCK.lock().await;
         let fx = fixture("acl");
         let router = match ZenohTransport::router_on(
             &fx.collector,
@@ -660,10 +659,7 @@ mod tests {
         .await
         {
             Ok(r) => r,
-            Err(e) => {
-                eprintln!("skipping acl test: {e:#}");
-                return;
-            }
+            Err(e) => panic!("test router must start: {e:#}"),
         };
         let mut sub = router
             .subscribe("internal/c-t/agent/*/heartbeat")
@@ -710,11 +706,139 @@ mod tests {
         assert!(extra.is_err(), "spoofed publish must never reach subscribers");
     }
 
+    /// A2/R5 (read + send isolation): a foreign agent must neither READ
+    /// another agent's traffic nor PUSH anything at other agents. Read side —
+    /// its subscriptions to the other agent's key space (direct or wildcard)
+    /// deliver nothing of that stream; send side — a forged put into the
+    /// collector's `membership` space never reaches other agents'
+    /// subscriptions. Controls prove delivery works when it should.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn agents_cannot_read_or_reach_other_agents() {
+        let _router_guard = ROUTER_TEST_LOCK.lock().await;
+        let fx = fixture("iso");
+        let router = match ZenohTransport::router_on(
+            &fx.collector,
+            "c-t",
+            &["node-a".to_string(), "node-b".to_string()],
+            fx.port,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => panic!("test router must start: {e:#}"),
+        };
+        let victim = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker)
+            .await
+            .unwrap();
+        let spy = ZenohTransport::client_on(&fx.host, fx.port, &fx.worker2)
+            .await
+            .unwrap();
+
+        // The spy opens every read channel it can think of; the victim keeps
+        // its legitimate membership subscription (cross-session probe).
+        let mut spy_direct = spy
+            .subscribe("internal/c-t/agent/node-b/heartbeat")
+            .await
+            .unwrap();
+        let mut spy_wildcard = spy.subscribe("internal/c-t/**").await.unwrap();
+        let mut victim_membership = victim
+            .subscribe("internal/c-t/membership")
+            .await
+            .unwrap();
+        let mut sub_collector = router
+            .subscribe("internal/c-t/agent/*/heartbeat")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        // SEND side: the spy tries to break into the collector's space.
+        let mut forged = envelope("collector-1", 666);
+        forged.kind = EnvelopeKind::Membership;
+        spy.publish("internal/c-t/membership", forged, QoS::Reliable)
+            .await
+            .unwrap();
+
+        // The victim publishes on its own key (allowed).
+        victim
+            .publish(
+                "internal/c-t/agent/node-b/heartbeat",
+                envelope("node-b", 777),
+                QoS::BestEffort,
+            )
+            .await
+            .unwrap();
+
+        // Control: the collector's own subscription sees the heartbeat.
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(10), sub_collector.rx.recv())
+            .await
+            .expect("collector must receive the victim's heartbeat")
+            .expect("subscription open");
+        match ev {
+            ChannelEvent::Message(env) => assert_eq!(env.seq, 777),
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // SEND isolation: the forged membership put must not cross to
+        // another agent's subscription (a local echo on the spy's own
+        // session is harmless — cross-session delivery is the breach).
+        let crossed =
+            tokio::time::timeout(std::time::Duration::from_secs(1), victim_membership.rx.recv())
+                .await;
+        match &crossed {
+            Ok(Some(ChannelEvent::Message(env))) => panic!(
+                "send isolation broken: forged put reached another agent ({env:?})"
+            ),
+            Ok(Some(other)) => panic!("unexpected event: {other:?}"),
+            _ => {}
+        }
+
+        // READ isolation: the victim's stream must not surface on the spy's
+        // direct or wildcard subscriptions (only the spy's own echo is
+        // acceptable there).
+        for (name, rx) in [
+            ("direct subscription to the victim's key", &mut spy_direct.rx),
+            ("wildcard subscription", &mut spy_wildcard.rx),
+        ] {
+            while let Ok(Some(ev)) =
+                tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await
+            {
+                match ev {
+                    ChannelEvent::Message(env) => assert_ne!(
+                        env.seq, 777,
+                        "read isolation broken via {name}: victim's heartbeat leaked"
+                    ),
+                    other => panic!("unexpected event: {other:?}"),
+                }
+            }
+        }
+
+        // Control: the legitimate read channel still works — the collector
+        // publishes a membership snapshot and the victim gets it.
+        let mut snap = envelope("collector-1", 2);
+        snap.kind = EnvelopeKind::Membership;
+        router
+            .publish("internal/c-t/membership", snap, QoS::Reliable)
+            .await
+            .unwrap();
+        let ev = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            victim_membership.rx.recv(),
+        )
+        .await
+        .expect("legitimate membership read must work")
+        .expect("subscription open");
+        match ev {
+            ChannelEvent::Message(env) => assert_eq!(env.seq, 2),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
     /// R5/A1: even on its *own* key (which the ACL allows), an enrolled
     /// agent must not be able to speak as another agent — the envelope
     /// identity has to match the key it arrived on.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn envelope_identity_must_match_the_publish_key() {
+        let _router_guard = ROUTER_TEST_LOCK.lock().await;
         let fx = fixture("bind");
         let router = match ZenohTransport::router_on(
             &fx.collector,
@@ -725,10 +849,7 @@ mod tests {
         .await
         {
             Ok(r) => r,
-            Err(e) => {
-                eprintln!("skipping binding test: {e:#}");
-                return;
-            }
+            Err(e) => panic!("test router must start: {e:#}"),
         };
         let mut sub = router
             .subscribe("internal/c-t/agent/*/heartbeat")
@@ -776,6 +897,7 @@ mod tests {
     /// claiming that zid is refused at the transport (self-connection).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn forged_collector_zid_cannot_publish_membership() {
+        let _router_guard = ROUTER_TEST_LOCK.lock().await;
         let fx = fixture("zid");
         let _router = match ZenohTransport::router_on(
             &fx.collector,
@@ -786,10 +908,7 @@ mod tests {
         .await
         {
             Ok(r) => r,
-            Err(e) => {
-                eprintln!("skipping zid test: {e:#}");
-                return;
-            }
+            Err(e) => panic!("test router must start: {e:#}"),
         };
         // A legitimate worker subscribes to the membership snapshot (the
         // production flow workers use).
