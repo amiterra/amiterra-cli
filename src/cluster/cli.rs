@@ -157,8 +157,12 @@ pub fn handle(cmd: ClusterCommand) -> Result<()> {
                 println!("membership ({} agents, seq {}):", m.agents.len(), m.seq);
                 for a in &m.agents {
                     println!(
-                        "  - {} role={} presence={:?} schema={}.x",
-                        a.agent_id, a.role.as_str(), a.presence, a.schema_major
+                        "  - {} role={} presence={:?} schema={}.x ver={}",
+                        a.agent_id,
+                        a.role.as_str(),
+                        a.presence,
+                        a.schema_major,
+                        a.agent_version.as_deref().unwrap_or("-"),
                     );
                 }
             } else {

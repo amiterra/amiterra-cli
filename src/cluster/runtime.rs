@@ -68,15 +68,28 @@ impl ClusterIdentityFile {
         if self.collector_endpoint.is_empty() {
             return Err("collector_endpoint must be non-empty".into());
         }
-        match self.role.as_str() {
-            "collector" => Ok(ClusterIdentity::collector(
+        let role = match self.role.as_str() {
+            "collector" => crate::cluster::identity::AgentRole::Collector,
+            "worker" => crate::cluster::identity::AgentRole::Worker,
+            other => {
+                return Err(format!(
+                    "invalid role {other:?}: expected collector|worker"
+                ))
+            }
+        };
+        // Same identity bounds as everywhere else (charset etc.) — an
+        // identity file must not be an ACL-injection vector.
+        crate::cluster::pki::validate_identity(&self.cluster_id, &self.agent_id, role)
+            .map_err(|e| e.to_string())?;
+        match role {
+            crate::cluster::identity::AgentRole::Collector => Ok(ClusterIdentity::collector(
                 &self.cluster_id,
                 &self.agent_id,
                 &self.collector_endpoint,
             )),
-            "worker" => {
-                // Worker must know its collector explicitly (R3) — never
-                // default to self.
+            // Worker must know its collector explicitly (R3) — never
+            // default to self.
+            crate::cluster::identity::AgentRole::Worker => {
                 let collector_agent_id = self
                     .collector_agent_id
                     .clone()
@@ -89,9 +102,6 @@ impl ClusterIdentityFile {
                     collector_agent_id,
                 ))
             }
-            other => Err(format!(
-                "invalid role {other:?}: expected collector|worker"
-            )),
         }
     }
 }
@@ -392,16 +402,22 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
 
         let mut tick = tokio::time::interval(interval);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The enrollment registry is polled on a short timer too: a revocation
+        // must take effect in seconds, not on the next heartbeat tick (A6).
+        let mut registry_watch = tokio::time::interval(Duration::from_secs(5));
+        registry_watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = tick.tick() => {
+                _ = registry_watch.tick() => {
                     // Reopen the router when the enrollment registry changed
-                    // so new agents immediately get their key space.
+                    // so revocations and new agents get their key space.
                     let stamp = std::fs::metadata(&enrolled_path).ok().and_then(|m| m.modified().ok());
                     if stamp != registry_stamp {
                         tracing::info!("channel enrollment registry changed; rebuilding router ACL");
                         break;
                     }
+                }
+                _ = tick.tick() => {
                 if std::time::Instant::now() < rebuild_grace {
                     collector.force_republish();
                 }

@@ -30,6 +30,9 @@ pub struct AgentInfo {
     pub addr: Option<String>,
     #[serde(default)]
     pub presence: Presence,
+    /// Software version of the agent (A14) — filled from its heartbeats.
+    #[serde(default)]
+    pub agent_version: Option<String>,
 }
 
 impl AgentInfo {
@@ -41,6 +44,7 @@ impl AgentInfo {
             cert_not_after: None,
             addr: None,
             presence: Presence::Recent,
+            agent_version: None,
         }
     }
 }

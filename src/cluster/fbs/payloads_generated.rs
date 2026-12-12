@@ -23,6 +23,7 @@ impl<'a> ::flatbuffers::Follow<'a> for HeartbeatFB<'a> {
 impl<'a> HeartbeatFB<'a> {
   pub const VT_STATUS: ::flatbuffers::VOffsetT = 4;
   pub const VT_UPTIME_S: ::flatbuffers::VOffsetT = 6;
+  pub const VT_AGENT_VERSION: ::flatbuffers::VOffsetT = 8;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -35,6 +36,7 @@ impl<'a> HeartbeatFB<'a> {
   ) -> ::flatbuffers::WIPOffset<HeartbeatFB<'bldr>> {
     let mut builder = HeartbeatFBBuilder::new(_fbb);
     builder.add_uptime_s(args.uptime_s);
+    if let Some(x) = args.agent_version { builder.add_agent_version(x); }
     if let Some(x) = args.status { builder.add_status(x); }
     builder.finish()
   }
@@ -54,6 +56,13 @@ impl<'a> HeartbeatFB<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<u64>(HeartbeatFB::VT_UPTIME_S, Some(0)).unwrap()}
   }
+  #[inline]
+  pub fn agent_version(&self) -> Option<&'a str> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(HeartbeatFB::VT_AGENT_VERSION, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for HeartbeatFB<'_> {
@@ -64,6 +73,7 @@ impl ::flatbuffers::Verifiable for HeartbeatFB<'_> {
     v.visit_table(pos)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("status", Self::VT_STATUS, false)?
      .visit_field::<u64>("uptime_s", Self::VT_UPTIME_S, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("agent_version", Self::VT_AGENT_VERSION, false)?
      .finish();
     Ok(())
   }
@@ -71,6 +81,7 @@ impl ::flatbuffers::Verifiable for HeartbeatFB<'_> {
 pub struct HeartbeatFBArgs<'a> {
     pub status: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub uptime_s: u64,
+    pub agent_version: Option<::flatbuffers::WIPOffset<&'a str>>,
 }
 impl<'a> Default for HeartbeatFBArgs<'a> {
   #[inline]
@@ -78,6 +89,7 @@ impl<'a> Default for HeartbeatFBArgs<'a> {
     HeartbeatFBArgs {
       status: None,
       uptime_s: 0,
+      agent_version: None,
     }
   }
 }
@@ -94,6 +106,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> HeartbeatFBBuilder<'a, 'b, A>
   #[inline]
   pub fn add_uptime_s(&mut self, uptime_s: u64) {
     self.fbb_.push_slot::<u64>(HeartbeatFB::VT_UPTIME_S, uptime_s, 0);
+  }
+  #[inline]
+  pub fn add_agent_version(&mut self, agent_version: ::flatbuffers::WIPOffset<&'b  str>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(HeartbeatFB::VT_AGENT_VERSION, agent_version);
   }
   #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> HeartbeatFBBuilder<'a, 'b, A> {
@@ -115,6 +131,7 @@ impl ::core::fmt::Debug for HeartbeatFB<'_> {
     let mut ds = f.debug_struct("HeartbeatFB");
       ds.field("status", &self.status());
       ds.field("uptime_s", &self.uptime_s());
+      ds.field("agent_version", &self.agent_version());
       ds.finish()
   }
 }
@@ -142,6 +159,7 @@ impl<'a> AgentInfoFB<'a> {
   pub const VT_CERT_NOT_AFTER_UTC: ::flatbuffers::VOffsetT = 12;
   pub const VT_ADDR: ::flatbuffers::VOffsetT = 14;
   pub const VT_PRESENCE: ::flatbuffers::VOffsetT = 16;
+  pub const VT_AGENT_VERSION: ::flatbuffers::VOffsetT = 18;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -154,6 +172,7 @@ impl<'a> AgentInfoFB<'a> {
   ) -> ::flatbuffers::WIPOffset<AgentInfoFB<'bldr>> {
     let mut builder = AgentInfoFBBuilder::new(_fbb);
     builder.add_cert_not_after_utc(args.cert_not_after_utc);
+    if let Some(x) = args.agent_version { builder.add_agent_version(x); }
     if let Some(x) = args.presence { builder.add_presence(x); }
     if let Some(x) = args.addr { builder.add_addr(x); }
     if let Some(x) = args.agent_id { builder.add_agent_id(x); }
@@ -213,6 +232,13 @@ impl<'a> AgentInfoFB<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(AgentInfoFB::VT_PRESENCE, None)}
   }
+  #[inline]
+  pub fn agent_version(&self) -> Option<&'a str> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(AgentInfoFB::VT_AGENT_VERSION, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for AgentInfoFB<'_> {
@@ -228,6 +254,7 @@ impl ::flatbuffers::Verifiable for AgentInfoFB<'_> {
      .visit_field::<u64>("cert_not_after_utc", Self::VT_CERT_NOT_AFTER_UTC, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("addr", Self::VT_ADDR, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("presence", Self::VT_PRESENCE, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("agent_version", Self::VT_AGENT_VERSION, false)?
      .finish();
     Ok(())
   }
@@ -240,6 +267,7 @@ pub struct AgentInfoFBArgs<'a> {
     pub cert_not_after_utc: u64,
     pub addr: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub presence: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub agent_version: Option<::flatbuffers::WIPOffset<&'a str>>,
 }
 impl<'a> Default for AgentInfoFBArgs<'a> {
   #[inline]
@@ -252,6 +280,7 @@ impl<'a> Default for AgentInfoFBArgs<'a> {
       cert_not_after_utc: 0,
       addr: None,
       presence: None,
+      agent_version: None,
     }
   }
 }
@@ -290,6 +319,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> AgentInfoFBBuilder<'a, 'b, A>
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(AgentInfoFB::VT_PRESENCE, presence);
   }
   #[inline]
+  pub fn add_agent_version(&mut self, agent_version: ::flatbuffers::WIPOffset<&'b  str>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(AgentInfoFB::VT_AGENT_VERSION, agent_version);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> AgentInfoFBBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     AgentInfoFBBuilder {
@@ -314,6 +347,7 @@ impl ::core::fmt::Debug for AgentInfoFB<'_> {
       ds.field("cert_not_after_utc", &self.cert_not_after_utc());
       ds.field("addr", &self.addr());
       ds.field("presence", &self.presence());
+      ds.field("agent_version", &self.agent_version());
       ds.finish()
   }
 }

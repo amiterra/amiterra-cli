@@ -124,19 +124,22 @@ impl Codec for FbsCodec {
 // Payloads (0038 §4.2)
 // ---------------------------------------------------------------------------
 
-/// Status/uptime of one agent (R9).
+/// Status/uptime of one agent (R9), with its software version (A14).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeartbeatWire {
     pub status: String,
     pub uptime_s: u64,
+    pub agent_version: String,
 }
 
 pub fn encode_heartbeat(h: &HeartbeatWire) -> Vec<u8> {
     let mut fbb = FlatBufferBuilder::new();
     let status = fbb.create_string(&h.status);
+    let version = fbb.create_string(&h.agent_version);
     let mut b = pl::HeartbeatFBBuilder::new(&mut fbb);
     b.add_status(status);
     b.add_uptime_s(h.uptime_s);
+    b.add_agent_version(version);
     let msg = b.finish();
     fbb.finish(msg, None);
     fbb.finished_data().to_vec()
@@ -148,6 +151,7 @@ pub fn decode_heartbeat(bytes: &[u8]) -> Result<HeartbeatWire, CodecError> {
     Ok(HeartbeatWire {
         status: msg.status().unwrap_or_default().to_owned(),
         uptime_s: msg.uptime_s(),
+        agent_version: msg.agent_version().unwrap_or_default().to_owned(),
     })
 }
 
@@ -179,6 +183,7 @@ pub fn encode_membership(m: &ClusterMembership) -> Vec<u8> {
             let agent_id = fbb.create_string(&a.agent_id);
             let addr = a.addr.as_deref().map(|x| fbb.create_string(x));
             let presence = fbb.create_string(presence_to_str(a.presence));
+            let version = a.agent_version.as_deref().map(|v| fbb.create_string(v));
             let mut b = pl::AgentInfoFBBuilder::new(&mut fbb);
             b.add_agent_id(agent_id);
             b.add_role(role_to_fbs(a.role));
@@ -189,6 +194,9 @@ pub fn encode_membership(m: &ClusterMembership) -> Vec<u8> {
                 b.add_addr(a);
             }
             b.add_presence(presence);
+            if let Some(v) = version {
+                b.add_agent_version(v);
+            }
             b.finish()
         })
         .collect();
@@ -225,6 +233,7 @@ pub fn decode_membership(bytes: &[u8]) -> Result<ClusterMembership, CodecError> 
             },
             addr: a.addr().map(|s| s.to_owned()).filter(|s| !s.is_empty()),
             presence: presence_from_str(a.presence().unwrap_or_default()),
+            agent_version: a.agent_version().map(|s| s.to_owned()).filter(|s| !s.is_empty()),
         })
         .collect();
     Ok(ClusterMembership {
@@ -322,6 +331,7 @@ mod tests {
         let h = HeartbeatWire {
             status: "ok".into(),
             uptime_s: 3600,
+            agent_version: "0.1.3".into(),
         };
         let back = decode_heartbeat(&encode_heartbeat(&h)).unwrap();
         assert_eq!(back, h);
@@ -343,6 +353,7 @@ mod tests {
                     cert_not_after: Some(123),
                     addr: Some("10.0.0.1".into()),
                     presence: Presence::Unreachable,
+                    agent_version: Some("0.1.3".into()),
                 },
                 AgentInfo {
                     agent_id: "node-b".into(),
@@ -351,6 +362,7 @@ mod tests {
                     cert_not_after: None,
                     addr: None,
                     presence: Presence::Recent,
+                    agent_version: None,
                 },
             ],
             collector_agent_id: "node-b".into(),

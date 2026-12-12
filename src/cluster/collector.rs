@@ -31,6 +31,48 @@ pub fn heartbeat_prefix(cluster_id: &str) -> String {
 pub struct MemberState {
     pub last_heartbeat: std::time::Instant,
     pub presence: Presence,
+    rate: RateWindow,
+}
+
+/// Hard inbound budget per agent (A6): steady-state heartbeats are 2/min;
+/// 60/min absorbs legitimate bursts (leave, reconnect storms) while bounding
+/// a flooding agent's share of collector CPU and queue. Excess is dropped
+/// and counted, never queued.
+pub const AGENT_MSGS_PER_MINUTE: u32 = 60;
+
+#[derive(Debug, Clone)]
+struct RateWindow {
+    window_start: std::time::Instant,
+    count: u32,
+}
+
+impl RateWindow {
+    fn new() -> Self {
+        Self {
+            window_start: std::time::Instant::now(),
+            count: 0,
+        }
+    }
+
+    /// Count one message; false when the per-minute budget is exhausted.
+    fn allow(&mut self, now: std::time::Instant) -> bool {
+        if now.duration_since(self.window_start) >= Duration::from_secs(60) {
+            self.window_start = now;
+            self.count = 0;
+        }
+        self.count += 1;
+        self.count <= AGENT_MSGS_PER_MINUTE
+    }
+}
+
+impl MemberState {
+    fn new() -> Self {
+        Self {
+            last_heartbeat: std::time::Instant::now(),
+            presence: Presence::Recent,
+            rate: RateWindow::new(),
+        }
+    }
 }
 
 /// Cadence cap for membership snapshots (0038 §5.2: event-driven, with a
@@ -89,8 +131,8 @@ impl Collector {
         }
     }
 
-    /// Cheap structure fingerprint (ids + presence + roles) — publish on
-    /// change, not on every tick (R8/0038 §5.2).
+    /// Cheap structure fingerprint (ids + presence + roles + versions) —
+    /// publish on change, not on every tick (R8/0038 §5.2).
     fn membership_fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -98,6 +140,7 @@ impl Collector {
             a.agent_id.hash(&mut h);
             a.presence.hash(&mut h);
             a.role.hash(&mut h);
+            a.agent_version.hash(&mut h);
         }
         self.membership.collector_agent_id.hash(&mut h);
         h.finish()
@@ -125,13 +168,7 @@ impl Collector {
         }
         self.joined_facts.push(agent_id.to_string());
         self.membership.upsert_agent(AgentInfo::new(agent_id, role));
-        self.members.insert(
-            agent_id.to_string(),
-            MemberState {
-                last_heartbeat: std::time::Instant::now(),
-                presence: Presence::Recent,
-            },
-        );
+        self.members.insert(agent_id.to_string(), MemberState::new());
         Ok(())
     }
 
@@ -177,6 +214,18 @@ impl Collector {
             self.metrics.msgs_dropped += 1;
             return CollectorEffect::Rejected("unknown agent_id".into());
         }
+        // Per-agent inbound budget (A6): a flooding agent is cut at the door.
+        if matches!(env.kind, EnvelopeKind::Heartbeat | EnvelopeKind::Leave) {
+            let now = std::time::Instant::now();
+            let over = match self.members.get_mut(&env.agent_id) {
+                Some(st) => !st.rate.allow(now),
+                None => false,
+            };
+            if over {
+                self.metrics.msgs_dropped += 1;
+                return CollectorEffect::Rejected("rate limit".into());
+            }
+        }
         if !self.anti_replay.accept(env) {
             self.metrics.msgs_dropped += 1;
             return CollectorEffect::Rejected("replay".into());
@@ -209,14 +258,26 @@ impl Collector {
             self.metrics.msgs_dropped += 1;
             return CollectorEffect::Rejected("heartbeat must be from worker role".into());
         }
-        self.members.insert(
-            env.agent_id.clone(),
-            MemberState {
-                last_heartbeat: std::time::Instant::now(),
-                presence: Presence::Recent,
-            },
-        );
+        let st = self
+            .members
+            .entry(env.agent_id.clone())
+            .or_insert_with(MemberState::new);
+        st.last_heartbeat = std::time::Instant::now();
+        st.presence = Presence::Recent;
         self.membership.mark_presence(&env.agent_id, Presence::Recent);
+        // Record the agent's software version (A14) when the payload carries
+        // it — a version change is a structure change (see the fingerprint).
+        if let Ok(h) = crate::cluster::fbs_wire::decode_heartbeat(&env.payload)
+            && !h.agent_version.is_empty()
+            && let Some(info) = self
+                .membership
+                .agents
+                .iter_mut()
+                .find(|a| a.agent_id == env.agent_id)
+            && info.agent_version.as_deref() != Some(h.agent_version.as_str())
+        {
+            info.agent_version = Some(h.agent_version);
+        }
         CollectorEffect::Accepted
     }
 
@@ -353,6 +414,41 @@ mod tests {
         e.kind = EnvelopeKind::Leave;
         assert_eq!(c.handle_inbound(&e), CollectorEffect::Accepted);
         assert!(c.membership.agent("n2").is_none());
+    }
+
+    #[test]
+    fn heartbeat_records_agent_version() {
+        let mut c = collector(); // n2 joined
+        let mut e = hb("n2", 1, 1);
+        e.payload = crate::cluster::fbs_wire::encode_heartbeat(
+            &crate::cluster::fbs_wire::HeartbeatWire {
+                status: "ok".into(),
+                uptime_s: 42,
+                agent_version: "0.1.3".into(),
+            },
+        );
+        assert_eq!(c.handle_inbound(&e), CollectorEffect::Accepted);
+        assert_eq!(
+            c.membership.agent("n2").and_then(|a| a.agent_version.as_deref()),
+            Some("0.1.3"),
+            "the agent's software version lands in the structure (A14)"
+        );
+    }
+
+    #[test]
+    fn flooding_agent_is_rate_limited() {
+        let mut c = collector(); // n2 joined
+        let mut accepted = 0u32;
+        let mut limited = 0u32;
+        for seq in 1..=(AGENT_MSGS_PER_MINUTE + 10) {
+            match c.handle_inbound(&hb("n2", 1, seq as u64)) {
+                CollectorEffect::Accepted => accepted += 1,
+                CollectorEffect::Rejected(_) => limited += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(accepted, AGENT_MSGS_PER_MINUTE, "budget is exact");
+        assert_eq!(limited, 10, "excess floods are dropped at the door (A6)");
     }
 
     #[test]

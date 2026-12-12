@@ -107,6 +107,7 @@ impl Worker {
         let payload = crate::cluster::fbs_wire::encode_heartbeat(&crate::cluster::fbs_wire::HeartbeatWire {
             status: "ok".into(),
             uptime_s: self.uptime_s(),
+            agent_version: env!("CARGO_PKG_VERSION").into(),
         });
         Ok(envelope(
             EnvelopeKind::Heartbeat,
@@ -168,10 +169,25 @@ impl Worker {
             self.metrics.msgs_dropped += 1;
             return Err("replay".into());
         }
+        // Membership payloads carry the same ordering stamp as the envelope
+        // (0038 §3.2): a mismatch means a tampered or corrupted message.
+        let decoded = if env.kind == EnvelopeKind::Membership {
+            match crate::cluster::fbs_wire::decode_membership(&env.payload) {
+                Ok(m) if m.epoch == env.epoch && m.seq == env.seq => Some(m),
+                Ok(_) => {
+                    self.metrics.msgs_dropped += 1;
+                    return Err("membership payload epoch/seq mismatch".into());
+                }
+                Err(e) => {
+                    self.metrics.msgs_dropped += 1;
+                    return Err(format!("membership decode: {e}"));
+                }
+            }
+        } else {
+            None
+        };
         self.metrics.msgs_received += 1;
-        if env.kind == EnvelopeKind::Membership {
-            let mut m = crate::cluster::fbs_wire::decode_membership(&env.payload)
-                .map_err(|e| e.to_string())?;
+        if let Some(mut m) = decoded {
             // The wire snapshot carries structure; the envelope carries identity.
             m.cluster_id = env.cluster_id.clone();
             self.membership = Some(m);
@@ -343,7 +359,8 @@ mod tests {
     fn membership_from_collector_cached() {
         let mut w = worker();
         let mut m = ClusterMembership::new("c1", "n1");
-        m.seq = 3;
+        m.epoch = 1;
+        m.seq = 1;
         let payload = crate::cluster::fbs_wire::encode_membership(&m);
         let env = envelope(
             EnvelopeKind::Membership,
@@ -355,7 +372,30 @@ mod tests {
             payload,
         );
         w.handle_inbound(&env).unwrap();
-        assert_eq!(w.membership().unwrap().seq, 3);
+        assert_eq!(w.membership().unwrap().seq, 1);
+    }
+
+    #[test]
+    fn membership_payload_stamp_mismatch_rejected() {
+        let mut w = worker();
+        let mut m = ClusterMembership::new("c1", "n1");
+        m.epoch = 1;
+        m.seq = 9; // differs from the envelope stamp below
+        let payload = crate::cluster::fbs_wire::encode_membership(&m);
+        let env = envelope(
+            EnvelopeKind::Membership,
+            &ClusterIdentity::collector("c1", "n1", "e"),
+            1,
+            1,
+            0,
+            0,
+            payload,
+        );
+        assert!(
+            w.handle_inbound(&env).is_err(),
+            "payload/envelope stamp mismatch must be refused (0038 §3.2)"
+        );
+        assert!(w.membership().is_none(), "no cache poisoning from tampered stamps");
     }
 
     #[tokio::test]
