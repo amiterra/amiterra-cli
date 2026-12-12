@@ -193,6 +193,10 @@ impl Collector {
             self.membership.mark_presence(&id, crate::cluster::membership::Presence::Left);
             self.membership.remove_left(&id);
             self.members.remove(&id);
+            // Release the id and its AntiReplay slot so a later
+            // re-enrollment can join again.
+            self.joined_facts.retain(|a| a != &id);
+            self.anti_replay.forget(&id);
         }
     }
 
@@ -242,7 +246,8 @@ impl Collector {
         }
     }
 
-    /// Explicit leave (R10): mark Left and drop from membership.
+    /// Explicit leave (R10): mark Left and drop from membership. The id is
+    /// released so the agent can rejoin later (reinstall / re-enrollment).
     fn on_leave(&mut self, env: &Envelope) -> CollectorEffect {
         if self.membership.agent(&env.agent_id).is_none() {
             return CollectorEffect::Rejected("unknown agent_id".into());
@@ -250,6 +255,8 @@ impl Collector {
         self.membership.mark_presence(&env.agent_id, Presence::Left);
         self.membership.remove_left(&env.agent_id);
         self.members.remove(&env.agent_id);
+        self.joined_facts.retain(|a| a != &env.agent_id);
+        self.anti_replay.forget(&env.agent_id);
         CollectorEffect::Accepted
     }
 
@@ -432,6 +439,34 @@ mod tests {
             c.membership.agent("n2").and_then(|a| a.agent_version.as_deref()),
             Some("0.1.3"),
             "the agent's software version lands in the structure (A14)"
+        );
+    }
+
+    #[test]
+    fn agent_can_rejoin_after_leave_and_revoke() {
+        let mut c = Collector::new(ClusterIdentity::collector("c1", "n1", "tls://x:1"), 1);
+        // Join → leave (graceful shutdown).
+        c.sync_enrolled(&["n2".into()]);
+        let mut e = hb("n2", 1, 1);
+        e.kind = EnvelopeKind::Leave;
+        assert_eq!(c.handle_inbound(&e), CollectorEffect::Accepted);
+        assert!(c.membership.agent("n2").is_none());
+        // Re-enrollment (registry gains the agent again) must fully restore
+        // it — a leave/revoke may not permanently blacklist the agent_id.
+        c.sync_enrolled(&["n2".into()]);
+        assert!(
+            c.membership.agent("n2").is_some(),
+            "rejoin after leave must restore membership"
+        );
+        assert_eq!(c.handle_inbound(&hb("n2", 2, 1)), CollectorEffect::Accepted);
+
+        // Same for the revoke path: registry entry gone, then re-enrolled.
+        c.sync_enrolled(&[]);
+        assert!(c.membership.agent("n2").is_none());
+        c.sync_enrolled(&["n2".into()]);
+        assert!(
+            c.membership.agent("n2").is_some(),
+            "rejoin after revoke must restore membership"
         );
     }
 

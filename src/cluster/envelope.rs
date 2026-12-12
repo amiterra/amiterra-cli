@@ -126,6 +126,14 @@ impl AntiReplay {
         self.last.insert(key, (env.epoch, env.seq));
         true
     }
+
+    /// Release a peer's slot (leave/revoke) so a later re-enrollment — or a
+    /// brand-new agent — can be admitted again. Without this the cap would
+    /// permanently strand agents after 128 distinct ids over the cluster's
+    /// lifetime.
+    pub fn forget(&mut self, agent_id: &str) {
+        self.last.remove(agent_id);
+    }
 }
 
 #[cfg(test)]
@@ -198,6 +206,22 @@ mod tests {
         assert!(!ar.accept(&mk("c", 1)));
         // known peers still work
         assert!(ar.accept(&mk("a", 2)));
+    }
+
+    #[test]
+    fn forget_frees_a_slot_for_new_peers() {
+        let mut ar = AntiReplay::with_max_peers(2);
+        let mk = |a: &str, seq: u64| {
+            let mut e = env(1, seq);
+            e.agent_id = a.into();
+            e
+        };
+        assert!(ar.accept(&mk("a", 1)));
+        assert!(ar.accept(&mk("b", 1)));
+        assert!(!ar.accept(&mk("c", 1)), "cap reached");
+        // a leaves / is revoked — its slot must come back
+        ar.forget("a");
+        assert!(ar.accept(&mk("c", 1)), "forget frees the slot (R18a)");
     }
 
     #[test]
