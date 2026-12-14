@@ -114,12 +114,23 @@ impl ZenohTransport {
         Self::router_on(state_dir, cluster_id, agents, ZENOH_PORT).await
     }
 
-    /// Router on a specific port (tests pick free ports).
+    /// Router on specific ports (tests pick a free port; the collector also
+    /// passes the legacy port during the 7447→17447 migration window).
     pub async fn router_on(
         state_dir: &Path,
         cluster_id: &str,
         agents: &[String],
         listen_port: u16,
+    ) -> Result<Self> {
+        Self::router_on_ports(state_dir, cluster_id, agents, &[listen_port]).await
+    }
+
+    /// Router listening on every port in `listen_ports`.
+    pub async fn router_on_ports(
+        state_dir: &Path,
+        cluster_id: &str,
+        agents: &[String],
+        listen_ports: &[u16],
     ) -> Result<Self> {
         let cert = state_dir.join(pki::NODE_CERT_FILE);
         let key = state_dir.join(pki::NODE_KEY_FILE);
@@ -131,12 +142,16 @@ impl ZenohTransport {
         }
         let ca_der = super::pki::pem_to_der(&std::fs::read_to_string(&ca)?)?;
         let zid = collector_zid(&ca_der);
+        let listen: Vec<String> = listen_ports
+            .iter()
+            .map(|p| format!("\"tls/0.0.0.0:{p}\""))
+            .collect();
         let mut cfg = zenoh::config::Config::default();
         insert_cfg(&mut cfg, "mode", "\"router\"")?;
         insert_cfg(
             &mut cfg,
             "listen/endpoints",
-            &format!("[\"tls/0.0.0.0:{listen_port}\"]"),
+            &format!("[{}]", listen.join(", ")),
         )?;
         disable_scouting(&mut cfg)?;
         insert_cfg(&mut cfg, "transport/link/tls/listen_certificate", &quote(&cert))?;

@@ -152,15 +152,16 @@ pub async fn run_worker_channel(
         0,
     ));
 
-    let host = endpoint_host(&id.collector_endpoint).to_owned();
+    let (host, port) = endpoint_addr(&id.collector_endpoint);
     let mut backoff = crate::cluster::zenoh_transport::ReconnectPolicy::new(
         Duration::from_secs(5),
         Duration::from_secs(60),
     );
     loop {
         // R14: connect with backoff + jitter; the channel never floods.
-        let transport = match crate::cluster::zenoh_transport::ZenohTransport::client(
+        let transport = match crate::cluster::zenoh_transport::ZenohTransport::client_on(
             &host,
+            port,
             Path::new(crate::cluster::pki::CLUSTER_STATE_DIR),
         )
         .await
@@ -292,13 +293,21 @@ async fn shutdown_signal() {
     }
 }
 
-/// Extract the host part of `tls://host:port` identity endpoints.
-fn endpoint_host(endpoint: &str) -> &str {
+/// Split a `tls://host:port` identity endpoint into host and port; a missing
+/// port falls back to the channel default (the identity file is authoritative
+/// when it names one).
+fn endpoint_addr(endpoint: &str) -> (String, u16) {
     let rest = endpoint
         .split_once("://")
         .map(|(_, rest)| rest)
         .unwrap_or(endpoint);
-    rest.split(':').next().unwrap_or(rest)
+    match rest.rsplit_once(':') {
+        Some((host, port)) => match port.parse() {
+            Ok(p) if p > 0 => (host.to_owned(), p),
+            _ => (rest.to_owned(), crate::cluster::CHANNEL_PORT),
+        },
+        None => (rest.to_owned(), crate::cluster::CHANNEL_PORT),
+    }
 }
 
 /// Await the next subscription event (None when no subscription).
@@ -364,11 +373,13 @@ pub async fn run_collector_channel(id: ClusterIdentity, debug: DebugSwitch, inte
         // snapshot so reconnecting workers cannot miss it (≤5 min refresh).
         collector.force_republish();
         let transport =
-            match crate::cluster::zenoh_transport::ZenohTransport::router_on(
+            match crate::cluster::zenoh_transport::ZenohTransport::router_on_ports(
                 state_dir,
                 &id.cluster_id,
                 &agents,
-                crate::cluster::CHANNEL_PORT,
+                // Migration window (Design 0039 §3.5): the collector keeps the
+                // legacy 7447 listener so pre-17447 identity files work.
+                &[crate::cluster::CHANNEL_PORT, crate::cluster::CHANNEL_PORT_LEGACY],
             )
             .await
             {
@@ -656,6 +667,25 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn endpoint_addr_parses_host_and_port() {
+        // The port in the identity endpoint is authoritative (Design 0039 §3.5).
+        assert_eq!(
+            endpoint_addr("tls://10.0.0.5:17447"),
+            ("10.0.0.5".to_string(), 17447)
+        );
+        assert_eq!(
+            endpoint_addr("tls://10.0.0.5:7447"),
+            ("10.0.0.5".to_string(), 7447),
+            "legacy ports from old identity files are honored"
+        );
+        assert_eq!(
+            endpoint_addr("tls://collector.example"),
+            ("collector.example".to_string(), crate::cluster::CHANNEL_PORT),
+            "missing port falls back to the channel default"
+        );
+    }
+
     fn empty_fields_rejected() {
         let f = ClusterIdentityFile {
             cluster_id: String::new(),

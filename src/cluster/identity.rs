@@ -88,10 +88,10 @@ mod tests {
 
     #[test]
     fn worker_and_collector_shapes() {
-        let w = ClusterIdentity::worker("c1", "n2", "tls://10.0.0.1:7447", "n1");
+        let w = ClusterIdentity::worker("c1", "n2", "tls://10.0.0.1:17447", "n1");
         assert!(!w.is_collector());
         assert_eq!(w.collector_agent_id, "n1");
-        let c = ClusterIdentity::collector("c1", "n1", "tls://10.0.0.1:7447");
+        let c = ClusterIdentity::collector("c1", "n1", "tls://10.0.0.1:17447");
         assert!(c.is_collector());
         assert_eq!(c.agent_id, c.collector_agent_id);
     }

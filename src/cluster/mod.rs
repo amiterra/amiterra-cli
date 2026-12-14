@@ -9,7 +9,17 @@
 //! [`transport::ChannelTransport`], not a dependency of these modules.
 
 /// Agent channel endpoint port on the collector (Zenoh TLS link, 0038 §1.1).
-pub const CHANNEL_PORT: u16 = 7447;
+///
+/// 17447 replaces the Zenoh default 7447 (Design 0039 §3.5): the default is
+/// claimed by any other Zenoh-based app on the host, and the port must also
+/// stay below the OS ephemeral range (32768+) and outside the k8s NodePort
+/// range. Same number is used for the platform channel's fallback endpoint.
+pub const CHANNEL_PORT: u16 = 17447;
+
+/// Deprecated: the pre-17447 channel port. The collector still listens on
+/// it during the migration window so pre-existing identity files keep
+/// working (hidden compat alias — see Design 0039 §3.5).
+pub const CHANNEL_PORT_LEGACY: u16 = 7447;
 
 pub mod bootstrap;
 pub mod cli;
