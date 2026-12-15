@@ -41,6 +41,9 @@ table ClusterMembershipFB {
 /// TTL-bound; phase 2 reserves signed intent (nonce/signature/issuer_key_id).
 table CommandFB {
   command_id: string;
+  // Wire schema generation (Q14) — mandatory on every message (0012 §3.3).
+  schema_major: uint16;
+  schema_minor: uint16;
   scope: string;
   node_id: string;
   command_type: string;
@@ -54,6 +57,9 @@ table CommandFB {
 /// Command result (A11): the ACK the ledger records.
 table CommandResultFB {
   command_id: string;
+  // Wire schema generation (Q14) — mandatory on every message (0012 §3.3).
+  schema_major: uint16;
+  schema_minor: uint16;
   status: string;
   error_code: string;
   executed_at_utc: uint64;

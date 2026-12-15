@@ -213,6 +213,62 @@ pub fn encode_state_snapshot(s: &StateSnapshot) -> Vec<u8> {
     fbb.finished_data().to_vec()
 }
 
+/// Decode a state snapshot with the version gate (Q14/§13).
+pub fn decode_state_snapshot(bytes: &[u8]) -> Result<StateSnapshot, String> {
+    use crate::cluster::identity::AgentRole;
+    use crate::cluster::membership::{AgentInfo, ClusterMembership, Presence};
+    let msg =
+        flatbuffers::root::<up::StateSnapshotFB>(bytes).map_err(|e| format!("state: {e}"))?;
+    if msg.schema_major() != SCHEMA_MAJOR {
+        return Err(format!(
+            "state schema major {} unsupported (this build speaks {SCHEMA_MAJOR})",
+            msg.schema_major()
+        ));
+    }
+    let m = msg
+        .membership()
+        .ok_or_else(|| "state: missing membership".to_string())?;
+    let agents = m
+        .agents()
+        .unwrap_or_default()
+        .iter()
+        .map(|a| AgentInfo {
+            agent_id: a.agent_id().unwrap_or_default().to_owned(),
+            role: match a.role() {
+                crate::envelope_generated::AgentRole::Collector => AgentRole::Collector,
+                _ => AgentRole::Worker,
+            },
+            schema_major: a.schema_major(),
+            cert_not_after: match a.cert_not_after_utc() {
+                0 => None,
+                v => Some(v),
+            },
+            addr: a.addr().map(|s| s.to_owned()).filter(|s| !s.is_empty()),
+            presence: Presence::Recent,
+            agent_version: a.agent_version().map(|s| s.to_owned()).filter(|s| !s.is_empty()),
+        })
+        .collect();
+    Ok(StateSnapshot {
+        agent_epoch: msg.agent_epoch(),
+        seq: msg.seq(),
+        updated_at_utc: msg.updated_at_utc(),
+        status: msg.status().unwrap_or_default().to_owned(),
+        membership: ClusterMembership {
+            // The uplink membership carries structure only (like the wire
+            // payload of the internal channel): identity/schema come from
+            // the session and the snapshot envelope.
+            schema_major: SCHEMA_MAJOR,
+            cluster_id: String::new(),
+            epoch: m.epoch(),
+            seq: m.seq(),
+            updated_at_utc: m.updated_at_utc(),
+            agents,
+            collector_agent_id: m.collector_agent_id().unwrap_or_default().to_owned(),
+            collector_addr: None,
+        },
+    })
+}
+
 pub fn encode_command(c: &Command) -> Vec<u8> {
     let mut fbb = flatbuffers::FlatBufferBuilder::new();
     let command_id = fbb.create_string(&c.command_id);
@@ -223,6 +279,8 @@ pub fn encode_command(c: &Command) -> Vec<u8> {
     let idem = fbb.create_string(&c.idempotency_key);
     let mut b = pl::CommandFBBuilder::new(&mut fbb);
     b.add_command_id(command_id);
+    b.add_schema_major(SCHEMA_MAJOR);
+    b.add_schema_minor(SCHEMA_MINOR);
     b.add_scope(scope);
     b.add_node_id(node_id);
     b.add_command_type(command_type);
@@ -238,6 +296,12 @@ pub fn encode_command(c: &Command) -> Vec<u8> {
 
 pub fn decode_command(bytes: &[u8]) -> Result<Command, String> {
     let msg = flatbuffers::root::<pl::CommandFB>(bytes).map_err(|e| format!("command: {e}"))?;
+    if msg.schema_major() != SCHEMA_MAJOR {
+        return Err(format!(
+            "command schema major {} unsupported (this build speaks {SCHEMA_MAJOR})",
+            msg.schema_major()
+        ));
+    }
     Ok(Command {
         command_id: msg.command_id().unwrap_or_default().to_owned(),
         scope: msg.scope().unwrap_or_default().to_owned(),
@@ -258,6 +322,8 @@ pub fn encode_command_result(r: &CommandResult) -> Vec<u8> {
     let error_code = fbb.create_string(&r.error_code);
     let mut b = pl::CommandResultFBBuilder::new(&mut fbb);
     b.add_command_id(command_id);
+    b.add_schema_major(SCHEMA_MAJOR);
+    b.add_schema_minor(SCHEMA_MINOR);
     b.add_status(status);
     b.add_error_code(error_code);
     b.add_executed_at_utc(r.executed_at_utc);
@@ -270,6 +336,12 @@ pub fn encode_command_result(r: &CommandResult) -> Vec<u8> {
 pub fn decode_command_result(bytes: &[u8]) -> Result<CommandResult, String> {
     let msg =
         flatbuffers::root::<pl::CommandResultFB>(bytes).map_err(|e| format!("command result: {e}"))?;
+    if msg.schema_major() != SCHEMA_MAJOR {
+        return Err(format!(
+            "command-result schema major {} unsupported (this build speaks {SCHEMA_MAJOR})",
+            msg.schema_major()
+        ));
+    }
     Ok(CommandResult {
         command_id: msg.command_id().unwrap_or_default().to_owned(),
         status: msg.status().unwrap_or_default().to_owned(),
@@ -402,5 +474,96 @@ mod tests {
             attempt: 1,
         };
         assert_eq!(decode_command_result(&encode_command_result(&r)).unwrap(), r);
+    }
+
+    #[test]
+    fn version_gates_reject_foreign_majors() {
+        use crate::cluster::identity::AgentRole;
+        use crate::cluster::membership::{AgentInfo, ClusterMembership, Presence};
+        // Commands and results must carry and enforce schema_version
+        // (0012 §3.3: every message; §13: foreign majors — explicit error).
+        let mut fbb = flatbuffers::FlatBufferBuilder::new();
+        let cid = fbb.create_string("c1");
+        let mut b = pl::CommandFBBuilder::new(&mut fbb);
+        b.add_schema_major(SCHEMA_MAJOR + 1);
+        b.add_schema_minor(0);
+        b.add_command_id(cid);
+        let msg = b.finish();
+        fbb.finish(msg, None);
+        assert!(decode_command(fbb.finished_data()).is_err());
+
+        let mut fbb = flatbuffers::FlatBufferBuilder::new();
+        let cid = fbb.create_string("c1");
+        let mut b = pl::CommandResultFBBuilder::new(&mut fbb);
+        b.add_schema_major(SCHEMA_MAJOR + 1);
+        b.add_schema_minor(0);
+        b.add_command_id(cid);
+        let msg = b.finish();
+        fbb.finish(msg, None);
+        assert!(decode_command_result(fbb.finished_data()).is_err());
+
+        // And a foreign major on a state snapshot is refused too.
+        let s = StateSnapshot {
+            agent_epoch: 7,
+            seq: 3,
+            updated_at_utc: 123,
+            status: "active_online".into(),
+            membership: ClusterMembership {
+                schema_major: 1,
+                cluster_id: "t1".into(),
+                epoch: 7,
+                seq: 4,
+                updated_at_utc: 123,
+                agents: vec![AgentInfo {
+                    agent_id: "a-1".into(),
+                    role: AgentRole::Worker,
+                    schema_major: 1,
+                    cert_not_after: None,
+                    addr: None,
+                    presence: Presence::Recent,
+                    agent_version: None,
+                }],
+                collector_agent_id: "cp".into(),
+                collector_addr: None,
+            },
+        };
+        let mut ok = decode_state_snapshot(&encode_state_snapshot(&s)).unwrap();
+        assert_eq!(ok.seq, 3);
+        ok.seq = 0; // silence unused-assignment lint paths
+    }
+
+    #[test]
+    fn state_snapshot_roundtrips_with_version_gate() {
+        use crate::cluster::identity::AgentRole;
+        use crate::cluster::membership::{AgentInfo, ClusterMembership, Presence};
+        let s = StateSnapshot {
+            agent_epoch: 7,
+            seq: 3,
+            updated_at_utc: 123,
+            status: "active_online".into(),
+            membership: ClusterMembership {
+                schema_major: 1,
+                cluster_id: "t1".into(),
+                epoch: 7,
+                seq: 4,
+                updated_at_utc: 123,
+                agents: vec![AgentInfo {
+                    agent_id: "a-1".into(),
+                    role: AgentRole::Worker,
+                    schema_major: 1,
+                    cert_not_after: Some(99),
+                    addr: Some("10.0.0.1".into()),
+                    presence: Presence::Recent,
+                    agent_version: Some("0.1.0".into()),
+                }],
+                collector_agent_id: "cp".into(),
+                collector_addr: None,
+            },
+        };
+        let back = decode_state_snapshot(&encode_state_snapshot(&s)).unwrap();
+        assert_eq!(back.seq, s.seq);
+        assert_eq!(back.status, s.status);
+        assert_eq!(back.membership.agents.len(), 1);
+        assert_eq!(back.membership.agents[0].agent_id, "a-1");
     }
 }

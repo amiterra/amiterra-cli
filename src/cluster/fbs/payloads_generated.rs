@@ -552,14 +552,16 @@ impl<'a> ::flatbuffers::Follow<'a> for CommandFB<'a> {
 
 impl<'a> CommandFB<'a> {
   pub const VT_COMMAND_ID: ::flatbuffers::VOffsetT = 4;
-  pub const VT_SCOPE: ::flatbuffers::VOffsetT = 6;
-  pub const VT_NODE_ID: ::flatbuffers::VOffsetT = 8;
-  pub const VT_COMMAND_TYPE: ::flatbuffers::VOffsetT = 10;
-  pub const VT_PAYLOAD: ::flatbuffers::VOffsetT = 12;
-  pub const VT_ISSUED_AT_UTC: ::flatbuffers::VOffsetT = 14;
-  pub const VT_EXPIRES_AT_UTC: ::flatbuffers::VOffsetT = 16;
-  pub const VT_ATTEMPT: ::flatbuffers::VOffsetT = 18;
-  pub const VT_IDEMPOTENCY_KEY: ::flatbuffers::VOffsetT = 20;
+  pub const VT_SCHEMA_MAJOR: ::flatbuffers::VOffsetT = 6;
+  pub const VT_SCHEMA_MINOR: ::flatbuffers::VOffsetT = 8;
+  pub const VT_SCOPE: ::flatbuffers::VOffsetT = 10;
+  pub const VT_NODE_ID: ::flatbuffers::VOffsetT = 12;
+  pub const VT_COMMAND_TYPE: ::flatbuffers::VOffsetT = 14;
+  pub const VT_PAYLOAD: ::flatbuffers::VOffsetT = 16;
+  pub const VT_ISSUED_AT_UTC: ::flatbuffers::VOffsetT = 18;
+  pub const VT_EXPIRES_AT_UTC: ::flatbuffers::VOffsetT = 20;
+  pub const VT_ATTEMPT: ::flatbuffers::VOffsetT = 22;
+  pub const VT_IDEMPOTENCY_KEY: ::flatbuffers::VOffsetT = 24;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -580,6 +582,8 @@ impl<'a> CommandFB<'a> {
     if let Some(x) = args.node_id { builder.add_node_id(x); }
     if let Some(x) = args.scope { builder.add_scope(x); }
     if let Some(x) = args.command_id { builder.add_command_id(x); }
+    builder.add_schema_minor(args.schema_minor);
+    builder.add_schema_major(args.schema_major);
     builder.finish()
   }
 
@@ -590,6 +594,20 @@ impl<'a> CommandFB<'a> {
     // Created from valid Table for this object
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(CommandFB::VT_COMMAND_ID, None)}
+  }
+  #[inline]
+  pub fn schema_major(&self) -> u16 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u16>(CommandFB::VT_SCHEMA_MAJOR, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn schema_minor(&self) -> u16 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u16>(CommandFB::VT_SCHEMA_MINOR, Some(0)).unwrap()}
   }
   #[inline]
   pub fn scope(&self) -> Option<&'a str> {
@@ -656,6 +674,8 @@ impl ::flatbuffers::Verifiable for CommandFB<'_> {
   ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
     v.visit_table(pos)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("command_id", Self::VT_COMMAND_ID, false)?
+     .visit_field::<u16>("schema_major", Self::VT_SCHEMA_MAJOR, false)?
+     .visit_field::<u16>("schema_minor", Self::VT_SCHEMA_MINOR, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("scope", Self::VT_SCOPE, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("node_id", Self::VT_NODE_ID, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("command_type", Self::VT_COMMAND_TYPE, false)?
@@ -670,6 +690,8 @@ impl ::flatbuffers::Verifiable for CommandFB<'_> {
 }
 pub struct CommandFBArgs<'a> {
     pub command_id: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub schema_major: u16,
+    pub schema_minor: u16,
     pub scope: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub node_id: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub command_type: Option<::flatbuffers::WIPOffset<&'a str>>,
@@ -684,6 +706,8 @@ impl<'a> Default for CommandFBArgs<'a> {
   fn default() -> Self {
     CommandFBArgs {
       command_id: None,
+      schema_major: 0,
+      schema_minor: 0,
       scope: None,
       node_id: None,
       command_type: None,
@@ -704,6 +728,14 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> CommandFBBuilder<'a, 'b, A> {
   #[inline]
   pub fn add_command_id(&mut self, command_id: ::flatbuffers::WIPOffset<&'b  str>) {
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(CommandFB::VT_COMMAND_ID, command_id);
+  }
+  #[inline]
+  pub fn add_schema_major(&mut self, schema_major: u16) {
+    self.fbb_.push_slot::<u16>(CommandFB::VT_SCHEMA_MAJOR, schema_major, 0);
+  }
+  #[inline]
+  pub fn add_schema_minor(&mut self, schema_minor: u16) {
+    self.fbb_.push_slot::<u16>(CommandFB::VT_SCHEMA_MINOR, schema_minor, 0);
   }
   #[inline]
   pub fn add_scope(&mut self, scope: ::flatbuffers::WIPOffset<&'b  str>) {
@@ -756,6 +788,8 @@ impl ::core::fmt::Debug for CommandFB<'_> {
   fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
     let mut ds = f.debug_struct("CommandFB");
       ds.field("command_id", &self.command_id());
+      ds.field("schema_major", &self.schema_major());
+      ds.field("schema_minor", &self.schema_minor());
       ds.field("scope", &self.scope());
       ds.field("node_id", &self.node_id());
       ds.field("command_type", &self.command_type());
@@ -785,10 +819,12 @@ impl<'a> ::flatbuffers::Follow<'a> for CommandResultFB<'a> {
 
 impl<'a> CommandResultFB<'a> {
   pub const VT_COMMAND_ID: ::flatbuffers::VOffsetT = 4;
-  pub const VT_STATUS: ::flatbuffers::VOffsetT = 6;
-  pub const VT_ERROR_CODE: ::flatbuffers::VOffsetT = 8;
-  pub const VT_EXECUTED_AT_UTC: ::flatbuffers::VOffsetT = 10;
-  pub const VT_ATTEMPT: ::flatbuffers::VOffsetT = 12;
+  pub const VT_SCHEMA_MAJOR: ::flatbuffers::VOffsetT = 6;
+  pub const VT_SCHEMA_MINOR: ::flatbuffers::VOffsetT = 8;
+  pub const VT_STATUS: ::flatbuffers::VOffsetT = 10;
+  pub const VT_ERROR_CODE: ::flatbuffers::VOffsetT = 12;
+  pub const VT_EXECUTED_AT_UTC: ::flatbuffers::VOffsetT = 14;
+  pub const VT_ATTEMPT: ::flatbuffers::VOffsetT = 16;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -805,6 +841,8 @@ impl<'a> CommandResultFB<'a> {
     if let Some(x) = args.error_code { builder.add_error_code(x); }
     if let Some(x) = args.status { builder.add_status(x); }
     if let Some(x) = args.command_id { builder.add_command_id(x); }
+    builder.add_schema_minor(args.schema_minor);
+    builder.add_schema_major(args.schema_major);
     builder.finish()
   }
 
@@ -815,6 +853,20 @@ impl<'a> CommandResultFB<'a> {
     // Created from valid Table for this object
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(CommandResultFB::VT_COMMAND_ID, None)}
+  }
+  #[inline]
+  pub fn schema_major(&self) -> u16 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u16>(CommandResultFB::VT_SCHEMA_MAJOR, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn schema_minor(&self) -> u16 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u16>(CommandResultFB::VT_SCHEMA_MINOR, Some(0)).unwrap()}
   }
   #[inline]
   pub fn status(&self) -> Option<&'a str> {
@@ -853,6 +905,8 @@ impl ::flatbuffers::Verifiable for CommandResultFB<'_> {
   ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
     v.visit_table(pos)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("command_id", Self::VT_COMMAND_ID, false)?
+     .visit_field::<u16>("schema_major", Self::VT_SCHEMA_MAJOR, false)?
+     .visit_field::<u16>("schema_minor", Self::VT_SCHEMA_MINOR, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("status", Self::VT_STATUS, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("error_code", Self::VT_ERROR_CODE, false)?
      .visit_field::<u64>("executed_at_utc", Self::VT_EXECUTED_AT_UTC, false)?
@@ -863,6 +917,8 @@ impl ::flatbuffers::Verifiable for CommandResultFB<'_> {
 }
 pub struct CommandResultFBArgs<'a> {
     pub command_id: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub schema_major: u16,
+    pub schema_minor: u16,
     pub status: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub error_code: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub executed_at_utc: u64,
@@ -873,6 +929,8 @@ impl<'a> Default for CommandResultFBArgs<'a> {
   fn default() -> Self {
     CommandResultFBArgs {
       command_id: None,
+      schema_major: 0,
+      schema_minor: 0,
       status: None,
       error_code: None,
       executed_at_utc: 0,
@@ -889,6 +947,14 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> CommandResultFBBuilder<'a, 'b
   #[inline]
   pub fn add_command_id(&mut self, command_id: ::flatbuffers::WIPOffset<&'b  str>) {
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(CommandResultFB::VT_COMMAND_ID, command_id);
+  }
+  #[inline]
+  pub fn add_schema_major(&mut self, schema_major: u16) {
+    self.fbb_.push_slot::<u16>(CommandResultFB::VT_SCHEMA_MAJOR, schema_major, 0);
+  }
+  #[inline]
+  pub fn add_schema_minor(&mut self, schema_minor: u16) {
+    self.fbb_.push_slot::<u16>(CommandResultFB::VT_SCHEMA_MINOR, schema_minor, 0);
   }
   #[inline]
   pub fn add_status(&mut self, status: ::flatbuffers::WIPOffset<&'b  str>) {
@@ -925,6 +991,8 @@ impl ::core::fmt::Debug for CommandResultFB<'_> {
   fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
     let mut ds = f.debug_struct("CommandResultFB");
       ds.field("command_id", &self.command_id());
+      ds.field("schema_major", &self.schema_major());
+      ds.field("schema_minor", &self.schema_minor());
       ds.field("status", &self.status());
       ds.field("error_code", &self.error_code());
       ds.field("executed_at_utc", &self.executed_at_utc());
