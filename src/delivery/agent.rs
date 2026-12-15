@@ -594,7 +594,10 @@ clusters:
                 git_bin: "git".into(),
                 allowlist_dir: self.allow.clone(),
                 flux_path_in_repo: Some("clusters/c0".into()),
-                now_epoch: Some(now()),
+                // Live clock (production default): freezing now_epoch at
+                // config-build time made intents signed later look "from the
+                // future" once a test's git work exceeded the 5s skew window.
+                now_epoch: None,
             }
         }
 
