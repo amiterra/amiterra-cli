@@ -566,4 +566,21 @@ mod tests {
         assert_eq!(back.membership.agents.len(), 1);
         assert_eq!(back.membership.agents[0].agent_id, "a-1");
     }
+
+    #[test]
+    fn garbage_bytes_never_panic_any_decoder() {
+        let samples: [&[u8]; 5] = [
+            b"",
+            b"\x00\x00\x00\x00",
+            b"not-a-flatbuffer-at-all",
+            &[0xff; 64],
+            &[0x10, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ];
+        for bytes in samples {
+            let _ = decode_metrics_batch(bytes);
+            let _ = decode_command(bytes);
+            let _ = decode_command_result(bytes);
+            let _ = decode_state_snapshot(bytes);
+        }
+    }
 }
