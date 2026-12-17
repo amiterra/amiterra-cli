@@ -667,7 +667,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn endpoint_addr_parses_host_and_port() {
         // The port in the identity endpoint is authoritative (Design 0039 §3.5).
         assert_eq!(
@@ -686,6 +685,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn empty_fields_rejected() {
         let f = ClusterIdentityFile {
             cluster_id: String::new(),
