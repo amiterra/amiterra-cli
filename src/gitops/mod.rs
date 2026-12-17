@@ -15,6 +15,7 @@ pub mod local_bare;
 pub mod provider;
 pub mod seed;
 pub mod state;
+pub mod target;
 
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ use keys::{PRIVATE_KEY_PATH, PUBLIC_KEY_PATH};
 use local_bare::{LocalBare, LocalBareConfig};
 use provider::{GitProvider, GitProviderKind, RepoSpec};
 use state::GitopsState;
+use target::RepoTarget;
 
 /// Default cluster id used in the `clusters/<id>/` layout.
 pub const DEFAULT_CLUSTER_ID: &str = "cluster-0";
@@ -33,8 +35,9 @@ pub const DEFAULT_BRANCH: &str = "main";
 /// Options for [`bootstrap`]; mirrors `ami gitops bootstrap` flags.
 #[derive(Debug, Clone)]
 pub struct BootstrapOptions {
-    /// Remote URL override. `None` → LocalBare on this node (default).
-    pub git: Option<String>,
+    /// Fleet repository target ("URL or path", Task 0013).
+    /// `None` → the converged target from state, else the LocalBare default.
+    pub repo: Option<RepoTarget>,
     /// Tracked branch.
     pub branch: String,
     /// Cluster id for `clusters/<id>/`.
@@ -47,18 +50,22 @@ pub struct BootstrapOptions {
     pub dry_run: bool,
     /// Wait for the root Kustomization to become Ready after apply.
     pub wait_ready: bool,
+    /// Rebind a cluster that is already bound to a different repository.
+    /// Only `ami gitops retarget` sets this — the deliberate migration path.
+    pub allow_rebind: bool,
 }
 
 impl Default for BootstrapOptions {
     fn default() -> Self {
         Self {
-            git: None,
+            repo: None,
             branch: DEFAULT_BRANCH.to_string(),
             cluster_id: DEFAULT_CLUSTER_ID.to_string(),
             node_ip: String::new(),
             yes: false,
             dry_run: false,
             wait_ready: true,
+            allow_rebind: false,
         }
     }
 }
@@ -152,29 +159,51 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
         );
     }
 
-    if opts.git.is_some() {
-        bail!(
-            "custom --git remotes are not supported yet: LocalBare is the only \
-             implemented provider today. GitHub / GitLab / self-hosted land in \
-             `amiterra git connect` (planned)."
-        );
-    }
+    // Resolve the target first: every later step derives from it. Explicit
+    // `--path`/`--git` wins; otherwise converge to whatever state says (a
+    // re-run must never silently move a custom-path cluster to the default).
+    // An unreadable state is a hard error — a guessed target could rebind the
+    // cluster to the wrong repository.
+    let target = match &opts.repo {
+        Some(t) => t.clone(),
+        None => GitopsState::load(&GitopsState::default_path())
+            .context(
+                "gitops state is unreadable — refusing to guess the fleet \
+                 repository target (fix or delete the state file, then re-run)",
+            )?
+            .map(|s| s.repo_target())
+            .unwrap_or_else(RepoTarget::default_local),
+    };
+    let repo_path = match &target {
+        RepoTarget::Path(p) => p.clone(),
+        RepoTarget::Url(u) => bail!(
+            "external repository target `{u}` needs connection setup first: \
+             deploy key / PAT support lands as `ami gitops connect` (Task 0016). \
+             LocalBare is the only implemented provider today; nothing was changed."
+        ),
+    };
+
+    // Rendered into YAML (Flux objects) and repo paths — validate before any
+    // action so hostile input cannot inject manifests or escape paths.
+    validate_token(&opts.cluster_id, "cluster id", false)?;
+    validate_token(&opts.branch, "branch", true)?;
     if opts.node_ip.is_empty() {
         bail!("node IP is required for the LocalBare SSH remote (pass --node-ip)");
     }
+    validate_host(&opts.node_ip, "node IP")?;
 
     // C1 (multi-node safety): never rebind a cluster that already has a different
     // Git source. Without this, a join node running bootstrap would overwrite the
     // cluster's Secret/GitRepository and orphan the bootstrap node's repository.
-    if let Some(existing) = flux::existing_gitrepository_url() {
-        let desired = match &opts.git {
-            Some(url) => url.clone(),
-            None => LocalBare::remote_url_for(
-                &opts.node_ip,
-                local_bare::GIT_USER,
-                std::path::Path::new(local_bare::REPO_PATH),
-            ),
-        };
+    // `ami gitops retarget` is the deliberate way to lift this gate.
+    if !opts.allow_rebind
+        && let Some(existing) = flux::existing_gitrepository_url()
+    {
+        let desired = LocalBare::remote_url_for(
+            &opts.node_ip,
+            local_bare::GIT_USER,
+            std::path::Path::new(&repo_path),
+        );
         if existing != desired {
             bail!(
                 "cluster is already bound to a different Git repository:\n\
@@ -182,15 +211,10 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
                  \x20 requested: {desired}\n\
                  Refusing to rebind (this would orphan the current source of truth). \
                  Bootstrap must run on the node that owns the existing binding, or use \
-                 `ami gitops retarget` for a deliberate migration."
+                 `ami gitops retarget --to …` for a deliberate migration."
             );
         }
     }
-    // Rendered into YAML (Flux objects) and repo paths — validate before any
-    // host mutation so hostile input cannot inject manifests or escape paths.
-    validate_token(&opts.cluster_id, "cluster id", false)?;
-    validate_token(&opts.branch, "branch", true)?;
-    validate_host(&opts.node_ip, "node IP")?;
 
     let spec = RepoSpec {
         branch: opts.branch.clone(),
@@ -198,11 +222,13 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
         cluster_id: opts.cluster_id.clone(),
     };
 
-    let mut provider: Box<dyn GitProvider> =
-        Box::new(LocalBare::new(LocalBareConfig::production(&opts.node_ip)));
+    let mut provider: Box<dyn GitProvider> = Box::new(LocalBare::new(LocalBareConfig {
+        repo_path,
+        ..LocalBareConfig::production(&opts.node_ip)
+    }));
 
     if opts.dry_run {
-        return dry_run_report(&spec, provider.as_ref(), opts);
+        return dry_run_report(&spec, provider.as_ref());
     }
 
     if !opts.yes {
@@ -353,6 +379,7 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
         seed_sha: Some(seed_commit.sha.clone()),
         seed_tree_hash: seed::tree_hash(&tree),
         converged_at: state::now_rfc3339(),
+        repo_target: Some(target.clone()),
     };
     st.save(&GitopsState::default_path())?;
 
@@ -360,6 +387,7 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
         "GitOps Bootstrap Complete",
         &[
             ("Provider", &provider.kind().to_string()),
+            ("Repo target", &target.to_string()),
             ("Remote", &provisioned.remote_url),
             ("Branch", &spec.branch),
             ("Path", &spec.path_in_repo),
@@ -389,7 +417,7 @@ pub fn status() -> Result<GitopsStatus> {
     let key_fingerprint = keys::load_existing(PathBuf::from(PRIVATE_KEY_PATH).as_path())
         .ok()
         .map(|k| k.fingerprint);
-    let (intent_log, drift) = delivery_status();
+    let (intent_log, drift) = delivery_status(state.as_ref());
     Ok(GitopsStatus {
         installed: state.is_some(),
         private_key_present,
@@ -402,17 +430,14 @@ pub fn status() -> Result<GitopsStatus> {
     })
 }
 
-/// Best-effort delivery journal + drift from the local fleet repository.
+/// Best-effort delivery journal + drift from the fleet repository.
 /// Never fails the status command — an unreachable repo just yields empty data.
-fn delivery_status() -> (Vec<IntentSummary>, Option<String>) {
+fn delivery_status(state: Option<&GitopsState>) -> (Vec<IntentSummary>, Option<String>) {
     use crate::delivery::agent::RepoWriter;
     use crate::delivery::intent::journal_entries;
 
-    let repo_path = PathBuf::from(local_bare::REPO_PATH);
-    if !repo_path.exists() {
-        return (Vec::new(), None);
-    }
-    let writer = RepoWriter::new(repo_path, DEFAULT_BRANCH.to_string());
+    let target = state.map(|s| s.repo_target()).unwrap_or_else(RepoTarget::default_local);
+    let writer = RepoWriter::new(target, DEFAULT_BRANCH.to_string());
     if writer.head().ok().flatten().is_none() {
         return (Vec::new(), None);
     }
@@ -437,16 +462,13 @@ fn delivery_status() -> (Vec<IntentSummary>, Option<String>) {
                 .collect()
         })
         .unwrap_or_default();
-    let drift = std::fs::read_to_string(GitopsState::default_path())
-        .ok()
-        .and_then(|raw| serde_yaml::from_str::<GitopsState>(&raw).ok())
-        .and_then(|st| {
-            let topo_path = format!("clusters/{}/topology.yaml", st.cluster_id);
-            let topology = writer.read_file(&topo_path).ok().flatten()?;
-            crate::delivery::drift::detect(&writer, &topology)
-                .ok()
-                .map(|r| r.summary())
-        });
+    let drift = state.and_then(|st| {
+        let topo_path = format!("clusters/{}/topology.yaml", st.cluster_id);
+        let topology = writer.read_file(&topo_path).ok().flatten()?;
+        crate::delivery::drift::detect(&writer, &topology)
+            .ok()
+            .map(|r| r.summary())
+    });
     (log, drift)
 }
 
@@ -477,10 +499,12 @@ pub fn print_status(json: bool) -> Result<()> {
             );
         }
         Some(s) => {
+            let target = s.repo_target().to_string();
             Ui::card(
                 "Bootstrapped",
                 &[
                     ("Provider", &s.provider),
+                    ("Repo target", &target),
                     ("Remote", &s.remote_url),
                     ("Branch", &s.branch),
                     ("Path", &s.path_in_repo),
@@ -536,7 +560,7 @@ pub fn print_status(json: bool) -> Result<()> {
             Palette::yellow("!")
         );
         println!(
-            "  {} Connect an external Git remote (`ami git connect`, planned) for durability.",
+            "  {} Connect an external Git remote (`ami gitops connect`, Task 0016) for durability.",
             Palette::dim("→")
         );
     }
@@ -544,19 +568,12 @@ pub fn print_status(json: bool) -> Result<()> {
 }
 
 /// `--dry-run`: describe the converge plan without touching anything.
-fn dry_run_report(
-    spec: &RepoSpec,
-    provider: &dyn GitProvider,
-    opts: &BootstrapOptions,
-) -> Result<BootstrapReport> {
+fn dry_run_report(spec: &RepoSpec, provider: &dyn GitProvider) -> Result<BootstrapReport> {
     Ui::header(
         "GitOps Bootstrap (dry-run)",
         "Planned steps — zero modifications",
     );
-    let remote = match &opts.git {
-        Some(url) => url.clone(),
-        None => provider.remote_url(),
-    };
+    let remote = provider.remote_url();
     let steps = [
         format!("Provision repository ({})", provider.kind()),
         format!("Ensure deploy key at {PRIVATE_KEY_PATH} (0600)"),
@@ -600,6 +617,182 @@ pub fn is_bootstrapped() -> bool {
         .ok()
         .flatten()
         .is_some()
+}
+
+/// Options for [`retarget`]; mirrors `ami gitops retarget` flags.
+#[derive(Debug, Clone)]
+pub struct RetargetOptions {
+    /// New fleet repository target ("URL or path", Task 0013).
+    pub to: RepoTarget,
+    /// Node IP used in the LocalBare SSH remote.
+    pub node_ip: String,
+    /// Start from the infrastructure seed even when the current repository
+    /// carries history — the deliberate fresh start. Flux will prune every
+    /// workload that is missing from the new tree.
+    pub seed_fresh: bool,
+    /// Skip interactive confirmation.
+    pub yes: bool,
+    /// Report planned steps without changing anything.
+    pub dry_run: bool,
+    /// Wait for the root Kustomization to become Ready after the rebind.
+    pub wait_ready: bool,
+}
+
+/// HEAD of `branch` in a target repository: `Ok(None)` = repository absent or
+/// genuinely empty, `Err` = cannot determine (git failed — dubious ownership,
+/// corrupt repo, missing binary). The retarget history gate is built on this
+/// and treats `Err` as "has history" (fail-closed).
+fn probe_history(target: &RepoTarget, branch: &str) -> Result<Option<String>> {
+    let writer = crate::delivery::agent::RepoWriter::new(target.clone(), branch.to_string());
+    writer.head()
+}
+
+/// `ami gitops retarget` — deliberate migration of the fleet repository
+/// target (Design 0020 §9: "смена remote/path"). The C1 rebind gate is
+/// lifted **here only**; everything else reuses the idempotent bootstrap
+/// converge. The old repository is never deleted.
+pub fn retarget(opts: &RetargetOptions) -> Result<BootstrapReport> {
+    Ui::header(
+        "Amiterra GitOps Retarget",
+        "Deliberate rebind of the fleet repository (migration)",
+    );
+
+    let new_path = match &opts.to {
+        RepoTarget::Path(p) => p.clone(),
+        RepoTarget::Url(u) => bail!(
+            "external repository target `{u}` needs connection setup first: \
+             deploy key / PAT support lands as `ami gitops connect` (Task 0016). \
+             Nothing was changed."
+        ),
+    };
+    if opts.node_ip.is_empty() {
+        bail!("node IP is required for the LocalBare SSH remote (pass --node-ip)");
+    }
+    validate_host(&opts.node_ip, "node IP")?;
+
+    let state = GitopsState::load(&GitopsState::default_path())?.context(
+        "cluster is not GitOps-bound yet — run `ami gitops bootstrap` first \
+         (retarget rebinds an existing binding)",
+    )?;
+    let current = state.repo_target();
+    let desired_remote = LocalBare::remote_url_for(&opts.node_ip, local_bare::GIT_USER, &new_path);
+    let existing = flux::existing_gitrepository_url();
+
+    // Idempotent no-op: same target and the cluster already bound to its URL
+    // (covers the address-change case — same repo, rewritten host).
+    if current == opts.to && existing.as_deref() == Some(desired_remote.as_str()) {
+        println!(
+            "  Already bound to {} ({desired_remote}) — nothing to do.",
+            opts.to
+        );
+        return Ok(BootstrapReport {
+            provider: state.provider.clone(),
+            remote_url: desired_remote,
+            repo_created: false,
+            key_fingerprint: state.key_fingerprint.clone(),
+            seed_sha: state.seed_sha.clone(),
+            seed_skipped: true,
+            controllers_installed: false,
+            converged_at: state.converged_at.clone(),
+        });
+    }
+
+    // History gate (data safety): rebinding to an empty repository while the
+    // current one carries history makes Flux prune everything the new tree
+    // does not contain. Either migrate the history first or opt in.
+    // Fail-closed on probe uncertainty: an undetermined old repo counts as
+    // "has history", an undetermined new repo as "no history" — the refusal
+    // is cheap, a pruned live cluster is not.
+    if current != opts.to && !opts.seed_fresh {
+        let old_has_history = probe_history(&current, &state.branch)
+            .map(|h| h.is_some())
+            .unwrap_or(true);
+        let new_has_history = probe_history(&opts.to, &state.branch)
+            .map(|h| h.is_some())
+            .unwrap_or(false);
+        if old_has_history && !new_has_history {
+            bail!(
+                "the new repository {} has no history while the current \
+                 one ({current}) carries one (or cannot be verified). Rebinding \
+                 would make Flux prune every workload missing from the new tree. \
+                 Either copy the history first — \
+                 `git --git-dir {current} push --mirror {}` — or pass \
+                 `--seed-fresh` to deliberately start from the infrastructure seed.",
+                new_path.display(),
+                new_path.display()
+            );
+        }
+    }
+
+    if opts.dry_run {
+        let spec = RepoSpec {
+            branch: state.branch.clone(),
+            path_in_repo: format!("clusters/{}", state.cluster_id),
+            cluster_id: state.cluster_id.clone(),
+        };
+        let provider: Box<dyn GitProvider> = Box::new(LocalBare::new(LocalBareConfig {
+            repo_path: new_path,
+            ..LocalBareConfig::production(&opts.node_ip)
+        }));
+        return dry_run_report(&spec, provider.as_ref());
+    }
+
+    if !opts.yes {
+        let fresh_note = if opts.seed_fresh {
+            " (seed-fresh: starting from the infrastructure seed)"
+        } else {
+            ""
+        };
+        let question = format!(
+            "Rebind the GitOps target{fresh_note}?\n\
+             \x20 from: {current} (live: {})\n\
+             \x20 to  : {} ({desired_remote})\n\
+             \x20 (old repository stays on disk; history is not migrated automatically;\n\
+             \x20  Flux converges to the new tree and prunes what it does not contain)",
+            existing.as_deref().unwrap_or("not bound"),
+            opts.to
+        );
+        match crate::tune::confirm(&question, false) {
+            Ok(true) => {}
+            Ok(false) => {
+                println!("  Aborted. Nothing changed.");
+                return Ok(BootstrapReport {
+                    provider: state.provider.clone(),
+                    remote_url: desired_remote,
+                    repo_created: false,
+                    key_fingerprint: String::new(),
+                    seed_sha: None,
+                    seed_skipped: false,
+                    controllers_installed: false,
+                    converged_at: state::now_rfc3339(),
+                });
+            }
+            Err(e) => {
+                return Err(e.context("gitops retarget requires interactive confirmation or --yes"));
+            }
+        }
+    }
+
+    if current != opts.to {
+        println!(
+            "  {} old repository kept at `{current}` (not deleted; history not migrated)",
+            Palette::yellow("!")
+        );
+    }
+
+    // Converge through the standard bootstrap path — retarget only lifts the
+    // C1 rebind gate and confirms the migration.
+    let report = bootstrap(&BootstrapOptions {
+        repo: Some(opts.to.clone()),
+        branch: state.branch.clone(),
+        cluster_id: state.cluster_id.clone(),
+        node_ip: opts.node_ip.clone(),
+        yes: true,
+        dry_run: false,
+        wait_ready: opts.wait_ready,
+        allow_rebind: true,
+    })?;
+    Ok(report)
 }
 
 /// Kind helper for reports.

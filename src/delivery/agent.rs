@@ -18,14 +18,16 @@ use amispec_compile::{PassportIndex, build_bundle};
 use super::intent::{
     TopologyChange, TopologyChangeRecord, is_fresh, load_allowlist, verify_intent,
 };
+use super::repo::RepoTransport;
+use crate::gitops::target::RepoTarget;
 
 /// Everything the agent needs to apply one intent (all injectable for tests).
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
     /// Cluster this agent serves (intents for other clusters are refused).
     pub cluster_id: String,
-    /// Fleet repository (bare for the local-bare provider).
-    pub repo_path: PathBuf,
+    /// Fleet repository target: local path (LocalBare) or remote URL (Task 0016).
+    pub repo_target: RepoTarget,
     /// Tracked branch (Flux pulls this).
     pub branch: String,
     /// `git` binary (test seam).
@@ -44,22 +46,30 @@ pub struct AgentConfig {
 }
 
 impl AgentConfig {
-    /// Production defaults for the local-bare fleet repo.
-    pub fn production(cluster_id: impl Into<String>) -> Self {
-        Self {
+    /// Production defaults: the fleet-repo target is read from the gitops
+    /// bootstrap state (LocalBare path when there is none yet). An unreadable
+    /// state is a hard error — silently falling back would redirect the write
+    /// channel to a guessed repository.
+    pub fn production(cluster_id: impl Into<String>) -> Result<Self> {
+        let state = crate::gitops::state::GitopsState::load(
+            &crate::gitops::state::GitopsState::default_path(),
+        )
+        .context(
+            "gitops state is unreadable — refusing to guess the fleet repository \
+             target (fix or delete the state file, then re-run)",
+        )?;
+        Ok(Self {
             cluster_id: cluster_id.into(),
-            repo_path: PathBuf::from(crate::gitops::local_bare::REPO_PATH),
+            repo_target: state
+                .as_ref()
+                .map(|s| s.repo_target())
+                .unwrap_or_else(RepoTarget::default_local),
             branch: crate::gitops::DEFAULT_BRANCH.to_string(),
             git_bin: "git".to_string(),
             allowlist_dir: PathBuf::from(crate::gitops::keys::GITOPS_DIR).join("allowlist.d"),
-            flux_path_in_repo: crate::gitops::state::GitopsState::load(
-                &crate::gitops::state::GitopsState::default_path(),
-            )
-            .ok()
-            .flatten()
-            .map(|s| s.path_in_repo),
+            flux_path_in_repo: state.map(|s| s.path_in_repo),
             now_epoch: None,
-        }
+        })
     }
 }
 
@@ -113,28 +123,51 @@ pub enum ApplyError {
     Other(#[from] anyhow::Error),
 }
 
-/// Minimal git seam over the fleet repository (local-bare write channel).
+/// Minimal git seam over the fleet repository (single write channel).
 ///
-/// Writes always go through a temporary worktree + push — the same protected
-/// channel `--receive-pack` override used by the seed (the spawned
-/// `git receive-pack` child needs its own `safe.directory`).
-#[derive(Debug, Clone)]
+/// The writer never learns *where* the repository lives: reads and pushes go
+/// through [`RepoTransport`] (`super::repo`), so a local bare repo and a
+/// remote URL share one commit/replace path. Writes always go through a
+/// temporary worktree + push — for LocalBare that is the same protected
+/// `--receive-pack` override used by the seed (the spawned `git receive-pack`
+/// child needs its own `safe.directory`).
 pub struct RepoWriter {
-    pub repo_path: PathBuf,
+    pub target: RepoTarget,
     pub branch: String,
     pub git_bin: String,
-    /// `--receive-pack` override value (local-bare safe.directory protection).
-    pub receive_pack: Option<String>,
+    transport: Box<dyn RepoTransport>,
 }
 
 impl RepoWriter {
-    pub fn new(repo_path: PathBuf, branch: String) -> Self {
-        let receive_pack = crate::gitops::local_bare::receive_pack_override(&repo_path);
+    /// Writer for a parsed repo target (path → LocalBare, URL → Task 0016 stub).
+    pub fn new(target: RepoTarget, branch: String) -> Self {
+        Self::with_git(target, branch, "git".to_string())
+    }
+
+    /// Same, with an explicit `git` binary (test/production seam).
+    pub fn with_git(target: RepoTarget, branch: String, git_bin: String) -> Self {
+        let transport = super::repo::transport_for(&target, &git_bin);
         Self {
-            repo_path,
+            target,
             branch,
-            git_bin: "git".to_string(),
-            receive_pack: Some(receive_pack),
+            git_bin,
+            transport,
+        }
+    }
+
+    /// Inject a custom transport — the seam that lets tests prove the
+    /// commit/replace logic is transport-agnostic (Task 0013 DoD).
+    pub fn with_transport(
+        target: RepoTarget,
+        branch: String,
+        git_bin: String,
+        transport: Box<dyn RepoTransport>,
+    ) -> Self {
+        Self {
+            target,
+            branch,
+            git_bin,
+            transport,
         }
     }
 
@@ -155,21 +188,12 @@ impl RepoWriter {
 
     /// HEAD of the tracked branch, if the repository has history.
     pub fn head(&self) -> Result<Option<String>> {
-        let git_dir = self.repo_path.to_string_lossy().to_string();
-        match self.git(&["--git-dir", &git_dir, "rev-parse", &self.branch]) {
-            Ok(sha) if !sha.is_empty() => Ok(Some(sha)),
-            _ => Ok(None),
-        }
+        self.transport.head(&self.branch)
     }
 
     /// Read a file at HEAD (None when absent).
     pub fn read_file(&self, rel: &str) -> Result<Option<String>> {
-        let git_dir = self.repo_path.to_string_lossy().to_string();
-        let spec = format!("HEAD:{rel}");
-        match self.git(&["--git-dir", &git_dir, "show", &spec]) {
-            Ok(content) => Ok(Some(content)),
-            _ => Ok(None),
-        }
+        self.transport.read_file(rel)
     }
 
     /// True when the path exists at HEAD.
@@ -179,19 +203,11 @@ impl RepoWriter {
 
     /// List tracked files at HEAD under `prefix` (sorted).
     pub fn list_files(&self, prefix: &str) -> Result<Vec<String>> {
-        let git_dir = self.repo_path.to_string_lossy().to_string();
-        let out = self.git(&[
-            "--git-dir",
-            &git_dir,
-            "ls-tree",
-            "-r",
-            "--name-only",
-            "HEAD",
-        ])?;
-        let mut files: Vec<String> = out
-            .lines()
+        let mut files: Vec<String> = self
+            .transport
+            .list_files()?
+            .into_iter()
             .filter(|l| l.starts_with(prefix))
-            .map(|l| l.to_string())
             .collect();
         files.sort();
         Ok(files)
@@ -220,23 +236,23 @@ impl RepoWriter {
 
         let work = tempfile::tempdir().context("temp worktree")?;
         let work_s = work.path().to_string_lossy().to_string();
-        let repo_s = self.repo_path.to_string_lossy().to_string();
+        let source = self.transport.clone_source();
         self.git(&[
             "clone",
             "--quiet",
             "--branch",
             &self.branch,
             "--single-branch",
-            &repo_s,
+            &source,
             &work_s,
         ])
         .context("clone fleet repository")?;
 
         let mut foreign_files: Vec<String> = Vec::new();
-        let target = work.path().join(root);
-        if target.is_dir() {
+        let root_dir = work.path().join(root);
+        if root_dir.is_dir() {
             for entry in
-                std::fs::read_dir(&target).with_context(|| format!("scan {}", target.display()))?
+                std::fs::read_dir(&root_dir).with_context(|| format!("scan {}", root_dir.display()))?
             {
                 let entry = entry?;
                 let name = entry.file_name().to_string_lossy().to_string();
@@ -247,7 +263,7 @@ impl RepoWriter {
             }
         }
         for name in owned_entries {
-            let path = target.join(name);
+            let path = root_dir.join(name);
             if path.is_dir() {
                 std::fs::remove_dir_all(&path)
                     .with_context(|| format!("replace {}", path.display()))?;
@@ -278,18 +294,8 @@ impl RepoWriter {
             "-m",
             message,
         ])?;
-        let receive_arg = self
-            .receive_pack
-            .as_ref()
-            .map(|rp| format!("--receive-pack={rp}"));
-        let mut push = vec!["-C", &work_s, "push", "--quiet"];
-        if let Some(arg) = &receive_arg {
-            push.push(arg.as_str());
-        }
-        push.push(&repo_s);
-        let refspec = format!("HEAD:{}", self.branch);
-        push.push(&refspec);
-        self.git(&push)
+        self.transport
+            .push(work.path(), &self.branch)
             .context("push to fleet repository (single write channel)")?;
 
         let sha = self.git(&["-C", &work_s, "rev-parse", "HEAD"])?;
@@ -397,12 +403,11 @@ pub fn apply_intent(
         }
     }
 
-    let writer = RepoWriter::new(cfg.repo_path.clone(), cfg.branch.clone());
-    // set test/production git binary
-    let writer = RepoWriter {
-        git_bin: cfg.git_bin.clone(),
-        ..writer
-    };
+    let writer = RepoWriter::with_git(
+        cfg.repo_target.clone(),
+        cfg.branch.clone(),
+        cfg.git_bin.clone(),
+    );
 
     // 5. idempotency by change_id (at-least-once delivery, 0021)
     let journal_rel = intent.journal_path();
@@ -589,7 +594,7 @@ clusters:
         pub fn agent_config(&self) -> AgentConfig {
             AgentConfig {
                 cluster_id: "c0".into(),
-                repo_path: self.repo.clone(),
+                repo_target: RepoTarget::Path(self.repo.clone()),
                 branch: "main".into(),
                 git_bin: "git".into(),
                 allowlist_dir: self.allow.clone(),
@@ -602,7 +607,7 @@ clusters:
         }
 
         pub fn writer(&self) -> RepoWriter {
-            RepoWriter::new(self.repo.clone(), "main".into())
+            RepoWriter::new(RepoTarget::Path(self.repo.clone()), "main".into())
         }
 
         /// Build an intent for a topology with the given hostname; pass
@@ -733,6 +738,7 @@ mod tests {
     use crate::delivery::intent::{IntentSpec, Origin, build_intent, generate_nonce};
     use crate::gitops::state::now_rfc3339;
     use amispec_compile::PassportIndex;
+    use std::path::Path;
 
     fn cfg(w: &World) -> AgentConfig {
         w.agent_config()
@@ -1156,6 +1162,133 @@ mod tests {
                 .exists("clusters/c0/02-operators-and-networking/gateways.yaml")
                 .unwrap(),
             "headless baseline: stale balancer artifacts removed"
+        );
+    }
+
+    #[test]
+    fn url_target_refuses_writes_clearly() {
+        // V2 (Task 0013): a URL repo target without connection setup is one
+        // clear refusal — no panic, no partial commit.
+        let w = test_world();
+        let writer = RepoWriter::new(
+            RepoTarget::parse("ssh://git@example.com/org/infra.git").unwrap(),
+            "main".into(),
+        );
+        let mut files = BTreeMap::new();
+        files.insert("clusters/c0/topology.yaml".to_string(), "x".to_string());
+        let err = writer
+            .commit(&files, "clusters/c0", &["topology.yaml".into()], "m")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Task 0016"), "unexpected: {err}");
+        assert!(err.contains("Nothing was changed"), "unexpected: {err}");
+        assert!(writer.head().is_err());
+        // and the world repo is untouched
+        assert!(w.writer().head().unwrap().is_some());
+    }
+
+    /// Transport stub standing in for a remote URL: clones/pushes against a
+    /// scratch repo (so real git runs) but reports itself as a URL and records
+    /// every push — proving commit/replace never inspects the target form
+    /// (Task 0013 DoD: "RepoWriter не знает о локальности").
+    #[derive(Debug)]
+    struct UrlStubTransport {
+        source: PathBuf,
+        pushes: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl UrlStubTransport {
+        fn local(&self) -> super::super::repo::LocalTransport {
+            super::super::repo::LocalTransport::without_receive_pack(
+                self.source.clone(),
+                "git".into(),
+            )
+        }
+    }
+
+    impl RepoTransport for UrlStubTransport {
+        fn describe(&self) -> String {
+            "ssh://git@stub.example/infra.git".to_string()
+        }
+        fn clone_source(&self) -> String {
+            self.source.to_string_lossy().into_owned()
+        }
+        fn head(&self, branch: &str) -> Result<Option<String>> {
+            self.local().head(branch)
+        }
+        fn read_file(&self, rel: &str) -> Result<Option<String>> {
+            self.local().read_file(rel)
+        }
+        fn list_files(&self) -> Result<Vec<String>> {
+            self.local().list_files()
+        }
+        fn push(&self, work: &Path, branch: &str) -> Result<()> {
+            self.pushes.lock().unwrap().push(branch.to_string());
+            self.local().push(work, branch)
+        }
+    }
+
+    #[test]
+    fn commit_replace_is_transport_agnostic() {
+        let w = test_world();
+        let pushes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = UrlStubTransport {
+            source: w.repo.clone(),
+            pushes: pushes.clone(),
+        };
+        // The *target* says "URL" — the logic must not care.
+        let writer = RepoWriter::with_transport(
+            RepoTarget::parse("ssh://git@stub.example/infra.git").unwrap(),
+            "main".into(),
+            "git".into(),
+            Box::new(stub),
+        );
+
+        // 1st commit: stage dir + topology.
+        let mut files = BTreeMap::new();
+        files.insert("clusters/c0/stage/a.yaml".to_string(), "a1".into());
+        files.insert("clusters/c0/topology.yaml".to_string(), "t1".into());
+        writer
+            .commit(
+                &files,
+                "clusters/c0",
+                &["stage".into(), "topology.yaml".into()],
+                "one",
+            )
+            .unwrap();
+
+        // 2nd commit: replace `stage` only — `topology.yaml` becomes foreign
+        // (preserved + reported), `flux-system/` stays seed-owned.
+        let mut files = BTreeMap::new();
+        files.insert("clusters/c0/stage/b.yaml".to_string(), "b".into());
+        let out = writer
+            .commit(&files, "clusters/c0", &["stage".into()], "two")
+            .unwrap();
+        assert_eq!(
+            out.foreign_files,
+            vec!["clusters/c0/topology.yaml".to_string()],
+            "foreign entries are preserved and reported"
+        );
+        assert_eq!(
+            writer.read_file("clusters/c0/topology.yaml").unwrap().as_deref(),
+            Some("t1")
+        );
+        assert_eq!(
+            writer.read_file("clusters/c0/stage/b.yaml").unwrap().as_deref(),
+            Some("b")
+        );
+        assert!(writer.read_file("clusters/c0/stage/a.yaml").unwrap().is_none());
+        assert!(
+            writer
+                .read_file("clusters/c0/flux-system/gotk-sync.yaml")
+                .unwrap()
+                .is_some(),
+            "seed-owned flux-system survives"
+        );
+        assert_eq!(
+            *pushes.lock().unwrap(),
+            vec!["main".to_string(), "main".to_string()],
+            "every write went through the transport seam"
         );
     }
 }

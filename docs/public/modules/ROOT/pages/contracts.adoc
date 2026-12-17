@@ -73,6 +73,11 @@ topology commands use that cache by default.
 | stable
 | `gitops/local_bare.rs::{GIT_USER,REPO_PATH}`
 
+| `gitops-repo-target`
+| /absolute/path (LocalBare default) or ssh://user@host/path / https://host/path / git://host/path / file:///absolute/path — remote URLs connect via `ami gitops connect` (Task 0016)
+| stable
+| `gitops/target.rs::RepoTarget`
+
 | `gitops-write-channel`
 | `/var/lib/amiterra/gitops/intent.sock`
 | stable

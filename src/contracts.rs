@@ -227,6 +227,20 @@ pub fn registry() -> Vec<Contract> {
             notes: "Flux deploy key is read-only (git-upload-pack)",
         },
         Contract {
+            id: "gitops-repo-target",
+            section: S::Gitops,
+            title: "Fleet repository target (URL or path)",
+            value: "/absolute/path (LocalBare default) or ssh://user@host/path / \
+                    https://host/path / git://host/path / file:///absolute/path — remote \
+                    URLs connect via `ami gitops connect` (Task 0016)"
+                .to_string(),
+            stability: St::Stable,
+            since: "0.2",
+            source: "gitops/target.rs::RepoTarget",
+            notes: "One target per cluster; validated on parse (no credentials, \
+                    quotes, whitespace or `..` in paths)",
+        },
+        Contract {
             id: "gitops-write-channel",
             section: S::Gitops,
             title: "Intent socket (single write channel)",

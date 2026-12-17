@@ -405,8 +405,8 @@ impl GitProvider for LocalBare {
         } else if !head_msg.is_empty() {
             bail!(
                 "Repository {} already has a history that was not created by amiterra \
-                 (HEAD: '{}'). Refusing to overwrite; use a fresh repository path or \
-                 `ami gitops retarget` for a deliberate migration.",
+                 (HEAD: '{}'). Refusing to overwrite; use a fresh repository path \
+                 (`ami gitops retarget --to <path>`) or a repository amiterra seeded.",
                 self.cfg.repo_path.display(),
                 head_msg
             );

@@ -171,7 +171,7 @@ pub fn serve(socket_path: &Path, cfg: &AgentConfig) -> Result<()> {
         "intent channel listening on {} (cluster {}, repo {})",
         socket_path.display(),
         cfg.cluster_id,
-        cfg.repo_path.display()
+        cfg.repo_target
     );
     for conn in listener.incoming() {
         let stream = match conn {

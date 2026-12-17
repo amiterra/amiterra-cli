@@ -6,7 +6,7 @@
 //! Flux binding code is provider-independent.
 //!
 //! `LocalBare` is fully implemented today. GitHub / GitLab / self-hosted are
-//! extension points for `amiterra git connect` (planned) — same trait, new impls.
+//! extension points for `ami gitops connect` (Task 0016) — same trait, new impls.
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};

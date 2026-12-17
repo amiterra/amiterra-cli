@@ -194,20 +194,32 @@ controllers (vendored and checksum-pinned), and the binding between them.
 [source,bash]
 ----
 sudo ami gitops apply --node-ip <node-ip>
+sudo ami gitops apply --path /var/lib/amiterra/git/infra.git
 sudo ami gitops apply --dry-run
+sudo ami gitops retarget --to /srv/git/infra.git
 sudo ami gitops status
 sudo ami gitops status --json
 ----
 
-Key flags: `--node-ip` (required for the default local provider), `--git`
-(remote URL of the Git repository instead of the local bare one), `--branch`,
-`--cluster-id`, `--no-wait` (do not wait for the root Kustomization),
+Key flags of `apply`: `--node-ip` (required for the local provider), `--path`
+(fleet repository filesystem path — the LocalBare target, default
+`/var/lib/amiterra/git/infra.git`), `--git` (repository URL; external providers
+need `ami gitops connect`, Task 0016 — a URL today fails with that clear
+refusal before touching anything), `--branch`, `--cluster-id`, `--no-wait`,
 `--dry-run`, `--yes`. (`bootstrap` is accepted as an alias of `apply`.)
+
+`ami gitops retarget --to <url-or-path>` deliberately rebinds a bound cluster
+to another repository target (migration). It refuses external URLs until
+`ami gitops connect` exists, never deletes the old repository, and requires
+`--seed-fresh` to start from the infrastructure seed when the current
+repository carries history — otherwise Flux would prune whatever the new tree
+does not contain.
 
 * Idempotent: re-running converges and reports what already matches.
 * The private key is generated on the node and never leaves it; Flux gets
   read-only access (`git-upload-pack` only).
-* `status` probes live Flux sync state from the cluster, not a cached file.
+* `status` probes live Flux sync state from the cluster, not a cached file,
+  and shows the resolved repository target.
 * On `local-bare` the repository lives only on this node — `status` reminds you
   until an external remote is connected.
 

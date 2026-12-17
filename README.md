@@ -69,7 +69,7 @@ explicitly.
 | `ami status` | Context-aware health of the active environment (`--json` for scripts) |
 | `ami doctor` | Preflight diagnostics (kernel, cgroups v2, eBPF BTF, BBR); alias `preflight` |
 | `ami tune` | Inspect / apply / roll back host performance tuning (opt-in, reversible) |
-| `ami gitops` | Bootstrap Flux + Git binding (`bootstrap`), live sync state (`status`) |
+| `ami gitops` | Bootstrap Flux + Git binding (`apply`/`bootstrap`), deliberate rebind (`retarget`), live sync state (`status`) |
 | `ami join-command` | Print the full node-join command (reveals the cluster token on demand) |
 | `ami storage` | Storage tier inventory, Order/Improve plan, opt-in LVM prepare |
 | `ami uninstall` | Cleanly remove components, revert sysctl profiles, restore host state |

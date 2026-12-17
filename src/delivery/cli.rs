@@ -48,9 +48,9 @@ pub enum TopologyCommand {
         /// Also print every compiled file
         #[arg(long)]
         full: bool,
-        /// Compare against this fleet repo (default: the local-bare repo)
-        #[arg(long)]
-        repo: Option<PathBuf>,
+        /// Compare against this fleet repo (default: the converged repo target)
+        #[arg(long, value_name = "URL-OR-PATH")]
+        repo: Option<String>,
         /// Machine-readable JSON report
         #[arg(long)]
         json: bool,
@@ -283,7 +283,10 @@ pub fn handle_topology(args: TopologyArgs) -> Result<()> {
                     );
                 }
             }
-            let baseline = repo_baseline(repo, &cluster_id)?;
+            let baseline = repo_baseline(
+                repo.as_deref().map(crate::gitops::target::RepoTarget::parse).transpose()?,
+                &cluster_id,
+            )?;
             println!("compiled tree ({} files):", bundle.tree.len());
             for f in &bundle.tree {
                 let status = match baseline
@@ -434,15 +437,20 @@ fn single_cluster_id(topology: &amispec_schema::TopologyBlueprint) -> Result<Str
 }
 
 fn repo_baseline(
-    repo: Option<PathBuf>,
+    repo: Option<crate::gitops::target::RepoTarget>,
     cluster_id: &str,
 ) -> Result<Option<super::agent::RepoWriter>> {
-    let path = repo.unwrap_or_else(|| PathBuf::from(crate::gitops::local_bare::REPO_PATH));
-    if !path.exists() {
-        return Ok(None);
-    }
+    let target = match repo {
+        Some(t) => t,
+        None => crate::gitops::state::GitopsState::load(
+            &crate::gitops::state::GitopsState::default_path(),
+        )
+        .context("gitops state is unreadable — refusing to guess the baseline repository")?
+        .map(|s| s.repo_target())
+        .unwrap_or_else(crate::gitops::target::RepoTarget::default_local),
+    };
     let _ = cluster_id;
-    let writer = super::agent::RepoWriter::new(path, crate::gitops::DEFAULT_BRANCH.to_string());
+    let writer = super::agent::RepoWriter::new(target, crate::gitops::DEFAULT_BRANCH.to_string());
     match writer.head() {
         Ok(Some(_)) => Ok(Some(writer)),
         _ => Ok(None),
@@ -491,9 +499,9 @@ pub struct IntentServeArgs {
     /// Cluster id this agent serves
     #[arg(long)]
     pub cluster_id: Option<String>,
-    /// Fleet repository path (default: local-bare repo)
-    #[arg(long)]
-    pub repo: Option<PathBuf>,
+    /// Fleet repository target: absolute path or URL (default: the converged one)
+    #[arg(long, value_name = "URL-OR-PATH")]
+    pub repo: Option<String>,
     /// Tracked branch
     #[arg(long)]
     pub branch: Option<String>,
@@ -509,9 +517,9 @@ pub fn handle_intent_serve(args: IntentServeArgs) -> Result<()> {
     let cluster_id = args
         .cluster_id
         .unwrap_or_else(|| crate::gitops::DEFAULT_CLUSTER_ID.to_string());
-    let mut cfg = AgentConfig::production(cluster_id);
+    let mut cfg = AgentConfig::production(cluster_id)?;
     if let Some(repo) = args.repo {
-        cfg.repo_path = repo;
+        cfg.repo_target = crate::gitops::target::RepoTarget::parse(&repo)?;
     }
     if let Some(branch) = args.branch {
         cfg.branch = branch;

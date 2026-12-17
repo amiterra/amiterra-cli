@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::target::RepoTarget;
+
 /// State file for the GitOps bootstrap.
 pub const STATE_PATH: &str = "/var/lib/amiterra/gitops/state.yaml";
 
@@ -35,9 +37,22 @@ pub struct GitopsState {
     pub seed_tree_hash: String,
     /// RFC3339 UTC timestamp of the last successful converge.
     pub converged_at: String,
+    /// Fleet repository target ("URL or path", Task 0013). Validated on
+    /// parse. `None` — snapshots that predate the unified target field;
+    /// [`Self::repo_target`] falls back to the LocalBare default for them.
+    #[serde(default)]
+    pub repo_target: Option<RepoTarget>,
 }
 
 impl GitopsState {
+    /// The converged fleet-repository target (LocalBare default for
+    /// snapshots that predate the unified target field).
+    pub fn repo_target(&self) -> RepoTarget {
+        self.repo_target
+            .clone()
+            .unwrap_or_else(RepoTarget::default_local)
+    }
+
     pub fn load(path: &Path) -> Result<Option<Self>> {
         if !path.exists() {
             return Ok(None);
@@ -123,6 +138,7 @@ mod tests {
             seed_sha: Some("deadbeef".into()),
             seed_tree_hash: "cafe".into(),
             converged_at: "2026-10-29T00:00:00Z".into(),
+            repo_target: Some(RepoTarget::parse("/srv/git/infra.git").unwrap()),
         }
     }
 
@@ -159,5 +175,27 @@ mod tests {
         assert!(t.ends_with('Z'));
         assert_eq!(&t[4..5], "-");
         assert_eq!(&t[10..11], "T");
+    }
+
+    #[test]
+    fn legacy_state_without_repo_target_defaults_to_localbare() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.yaml");
+        let mut st = sample();
+        st.repo_target = None;
+        st.save(&path).unwrap();
+        let loaded = GitopsState::load(&path).unwrap().unwrap();
+        assert_eq!(loaded.repo_target(), RepoTarget::default_local());
+    }
+
+    #[test]
+    fn invalid_repo_target_in_state_fails_loudly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.yaml");
+        let mut st = sample();
+        st.repo_target = Some(RepoTarget::parse("/ok/infra.git").unwrap());
+        let yaml = serde_yaml::to_string(&st).unwrap().replace("/ok/infra.git", "../etc");
+        std::fs::write(&path, yaml).unwrap();
+        assert!(GitopsState::load(&path).is_err());
     }
 }

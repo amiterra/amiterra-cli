@@ -13,3 +13,4 @@ pub mod channel;
 pub mod cli;
 pub mod drift;
 pub mod intent;
+pub mod repo;
