@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify reproducible builds (TD 0012 п.2): build the same source twice with
+# Verify reproducible builds (TD 0012 §2): build the same source twice with
 # path remapping + fixed SOURCE_DATE_EPOCH and compare the digests.
 #
 # Usage: scripts/verify-rebuild.sh [binary-target]
