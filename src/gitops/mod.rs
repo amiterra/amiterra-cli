@@ -11,8 +11,10 @@
 pub mod cli;
 pub mod flux;
 pub mod keys;
+pub mod knownhosts;
 pub mod local_bare;
 pub mod provider;
+pub mod remote;
 pub mod seed;
 pub mod state;
 pub mod target;
@@ -24,6 +26,7 @@ use crate::ui::{Palette, Ui};
 use keys::{PRIVATE_KEY_PATH, PUBLIC_KEY_PATH};
 use local_bare::{LocalBare, LocalBareConfig};
 use provider::{GitProvider, GitProviderKind, RepoSpec};
+use remote::{RemoteSshConfig, RemoteSshProvider};
 use state::GitopsState;
 use target::RepoTarget;
 
@@ -53,6 +56,8 @@ pub struct BootstrapOptions {
     /// Rebind a cluster that is already bound to a different repository.
     /// Only `ami gitops retarget` sets this — the deliberate migration path.
     pub allow_rebind: bool,
+    /// Operator-supplied known-hosts file for non-pinned ssh hosts.
+    pub known_hosts: Option<PathBuf>,
 }
 
 impl Default for BootstrapOptions {
@@ -66,6 +71,7 @@ impl Default for BootstrapOptions {
             dry_run: false,
             wait_ready: true,
             allow_rebind: false,
+            known_hosts: None,
         }
     }
 }
@@ -174,23 +180,25 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
             .map(|s| s.repo_target())
             .unwrap_or_else(RepoTarget::default_local),
     };
-    let repo_path = match &target {
-        RepoTarget::Path(p) => p.clone(),
-        RepoTarget::Url(u) => bail!(
-            "external repository target `{u}` needs connection setup first: \
-             deploy key / PAT support lands as `ami gitops connect` (Task 0016). \
-             LocalBare is the only implemented provider today; nothing was changed."
-        ),
-    };
+    remote::require_connectable(&target)?;
+    if let RepoTarget::Url(u) = &target {
+        // Fail fast on unpinned hosts (zero-TOFU) before anything else —
+        // including dry-run, so the plan never suggests an impossible run.
+        knownhosts::resolve(u, opts.known_hosts.as_deref())?;
+    }
 
     // Rendered into YAML (Flux objects) and repo paths — validate before any
     // action so hostile input cannot inject manifests or escape paths.
     validate_token(&opts.cluster_id, "cluster id", false)?;
     validate_token(&opts.branch, "branch", true)?;
-    if opts.node_ip.is_empty() {
-        bail!("node IP is required for the LocalBare SSH remote (pass --node-ip)");
+    // node_ip only exists in the LocalBare remote URL; external targets carry
+    // their own host.
+    if matches!(target, RepoTarget::Path(_)) {
+        if opts.node_ip.is_empty() {
+            bail!("node IP is required for the LocalBare SSH remote (pass --node-ip)");
+        }
+        validate_host(&opts.node_ip, "node IP")?;
     }
-    validate_host(&opts.node_ip, "node IP")?;
 
     // C1 (multi-node safety): never rebind a cluster that already has a different
     // Git source. Without this, a join node running bootstrap would overwrite the
@@ -199,11 +207,12 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
     if !opts.allow_rebind
         && let Some(existing) = flux::existing_gitrepository_url()
     {
-        let desired = LocalBare::remote_url_for(
-            &opts.node_ip,
-            local_bare::GIT_USER,
-            std::path::Path::new(&repo_path),
-        );
+        let desired = match &target {
+            RepoTarget::Path(p) => {
+                LocalBare::remote_url_for(&opts.node_ip, local_bare::GIT_USER, p)
+            }
+            RepoTarget::Url(u) => u.clone(),
+        };
         if existing != desired {
             bail!(
                 "cluster is already bound to a different Git repository:\n\
@@ -222,10 +231,16 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
         cluster_id: opts.cluster_id.clone(),
     };
 
-    let mut provider: Box<dyn GitProvider> = Box::new(LocalBare::new(LocalBareConfig {
-        repo_path,
-        ..LocalBareConfig::production(&opts.node_ip)
-    }));
+    let mut provider: Box<dyn GitProvider> = match &target {
+        RepoTarget::Path(p) => Box::new(LocalBare::new(LocalBareConfig {
+            repo_path: p.clone(),
+            ..LocalBareConfig::production(&opts.node_ip)
+        })),
+        RepoTarget::Url(u) => Box::new(RemoteSshProvider::new(RemoteSshConfig::production(
+            u.clone(),
+            opts.known_hosts.clone(),
+        ))),
+    };
 
     if opts.dry_run {
         return dry_run_report(&spec, provider.as_ref());
@@ -275,20 +290,77 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
         }
     ));
 
-    // 2. Deploy key: reuse if present, generate otherwise (key stays node-local).
+    // 2. Deploy keys: reuse if present, generate otherwise (they stay
+    // node-local). Flux gets a read-only key; external remotes also need the
+    // agent's write key (two keys — least privilege: a leaked flux secret
+    // never grants push).
     let s = Ui::spinner("Ensuring deploy key...");
     let key = keys::ensure(PathBuf::from(PRIVATE_KEY_PATH).as_path())
         .context("deploy key setup failed")?;
     s.success(&format!("Deploy key ready ({})", key.fingerprint));
+    let agent_key = match &target {
+        RepoTarget::Url(_) => {
+            let s = Ui::spinner("Ensuring agent write key...");
+            let k = keys::ensure_commented(
+                PathBuf::from(keys::AGENT_PRIVATE_KEY_PATH).as_path(),
+                keys::AGENT_KEY_COMMENT,
+            )
+            .context("agent write key setup failed")?;
+            s.success(&format!("Agent write key ready ({})", k.fingerprint));
+            Some(k)
+        }
+        RepoTarget::Path(_) => None,
+    };
 
-    // 3. Register read-only key with the provider.
+    // 3. Register keys with the provider (external providers print the
+    // operator steps — the keys are added in the repository's UI).
     let s = Ui::spinner("Registering read-only deploy key...");
     provider
         .register_key(&key, provider::KeyAccess::ReadOnly)
         .context("deploy key registration failed")?;
-    s.success("Deploy key registered (read-only, git-upload-pack only)");
+    s.success("Deploy key registered (read-only)");
+    if let Some(agent_key) = &agent_key {
+        let s = Ui::spinner("Registering agent write key...");
+        provider
+            .register_key(agent_key, provider::KeyAccess::ReadWrite)
+            .context("agent write key registration failed")?;
+        s.success("Agent write key registered (read-write)");
+        if !opts.yes {
+            match crate::tune::confirm(
+                "Add both deploy keys to the repository (see above), then continue?",
+                false,
+            ) {
+                Ok(true) => {}
+                Ok(false) => {
+                    bail!(
+                        "add both deploy keys to the repository and re-run — \
+                         converge resumes at this step"
+                    )
+                }
+                Err(e) => {
+                    return Err(e.context(
+                        "remote bootstrap requires interactive confirmation or --yes",
+                    ));
+                }
+            }
+        }
+    }
 
-    // 4. Seed commit of the infrastructure layer.
+    // 4. Known hosts (zero-TOFU). Persisted where the agent's write
+    // transport reads it — bootstrap and steady state share one set.
+    let known_hosts = provider.known_hosts().context("known_hosts build failed")?;
+    if matches!(target, RepoTarget::Url(_)) {
+        knownhosts::persist(&known_hosts)?;
+    }
+
+    // 5. Smoke-fetch over the exact SSH path Flux will use (early, clear
+    // failure — before any write, so missing deploy keys surface here).
+    let s = Ui::spinner("Smoke-testing SSH fetch path...");
+    flux::smoke_fetch(&provisioned.remote_url, &key.private_path, &known_hosts)
+        .context("SSH fetch smoke test failed")?;
+    s.success("SSH fetch path verified (deploy key + known_hosts + repo reachable)");
+
+    // 6. Seed commit of the infrastructure layer.
     let tree = seed::render_seed_tree(&spec, &provisioned.remote_url);
     let s = Ui::spinner("Seeding infrastructure layer...");
     let seed_commit = provider
@@ -306,16 +378,7 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
         ));
     }
 
-    // 5. Known hosts (zero-TOFU).
-    let known_hosts = provider.known_hosts().context("known_hosts build failed")?;
-
-    // 5b. Smoke-fetch over the exact SSH path Flux will use (early, clear failure).
-    let s = Ui::spinner("Smoke-testing SSH fetch path...");
-    flux::smoke_fetch(&provisioned.remote_url, &key.private_path, &known_hosts)
-        .context("SSH fetch smoke test failed")?;
-    s.success("SSH fetch path verified (deploy key + known_hosts + repo reachable)");
-
-    // 6. Stage vendored Flux controllers for k3s auto-deploy.
+    // 7. Stage vendored Flux controllers for k3s auto-deploy.
     let s = Ui::spinner("Staging Flux controllers...");
     let installed = flux::install_controllers(PathBuf::from(flux::K3S_MANIFEST_PATH).as_path())
         .context("Flux controller install failed")?;
@@ -325,14 +388,14 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
         "Flux manifests already staged"
     });
 
-    // 6b. k3s applies staged manifests asynchronously — wait until the
+    // 8. k3s applies staged manifests asynchronously — wait until the
     // flux-system namespace and CRDs are live, or the binding apply fails
     // with NotFound.
     let s = Ui::spinner("Waiting for Flux APIs to become live...");
     flux::wait_for_binding_prereqs(180).context("Flux API readiness gate failed")?;
     s.success("Flux namespace and CRDs are live");
 
-    // 7. Bind Flux to the repository.
+    // 9. Bind Flux to the repository.
     let binding = flux::GitBinding {
         remote_url: provisioned.remote_url.clone(),
         branch: spec.branch.clone(),
@@ -347,7 +410,7 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
         .context("Flux Git binding failed")?;
     s.success("Flux bound to Git repository");
 
-    // 8. Readiness gate: a failed gate must not claim convergence — otherwise
+    // 10. Readiness gate: a failed gate must not claim convergence — otherwise
     // `ami gitops status` reports "bootstrapped" over a broken sync.
     if opts.wait_ready {
         let s = Ui::spinner("Waiting for root Kustomization Ready...");
@@ -367,7 +430,7 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<BootstrapReport> {
         }
     }
 
-    // 9. Persist state for status / future converge diffs.
+    // 11. Persist state for status / future converge diffs.
     let st = GitopsState {
         provider: provider.kind().to_string(),
         remote_url: provisioned.remote_url.clone(),
@@ -560,7 +623,7 @@ pub fn print_status(json: bool) -> Result<()> {
             Palette::yellow("!")
         );
         println!(
-            "  {} Connect an external Git remote (`ami gitops connect`, Task 0016) for durability.",
+            "  {} Connect an external ssh remote (`ami gitops retarget --to ssh://…`, deploy keys) for durability.",
             Palette::dim("→")
         );
     }
@@ -577,7 +640,7 @@ fn dry_run_report(spec: &RepoSpec, provider: &dyn GitProvider) -> Result<Bootstr
     let steps = [
         format!("Provision repository ({})", provider.kind()),
         format!("Ensure deploy key at {PRIVATE_KEY_PATH} (0600)"),
-        "Register read-only deploy key (git-upload-pack only)".to_string(),
+        "Register deploy keys (Flux read-only; agent write key on ssh remotes)".to_string(),
         format!("Seed commit → {}", spec.path_in_repo),
         format!(
             "Install Flux {} → {}",
@@ -636,6 +699,8 @@ pub struct RetargetOptions {
     pub dry_run: bool,
     /// Wait for the root Kustomization to become Ready after the rebind.
     pub wait_ready: bool,
+    /// Operator-supplied known-hosts file for non-pinned ssh hosts.
+    pub known_hosts: Option<PathBuf>,
 }
 
 /// HEAD of `branch` in a target repository: `Ok(None)` = repository absent or
@@ -648,7 +713,7 @@ fn probe_history(target: &RepoTarget, branch: &str) -> Result<Option<String>> {
 }
 
 /// `ami gitops retarget` — deliberate migration of the fleet repository
-/// target (Design 0020 §9: "смена remote/path"). The C1 rebind gate is
+/// target (Design 0020 §9: change of remote/path). The C1 rebind gate is
 /// lifted **here only**; everything else reuses the idempotent bootstrap
 /// converge. The old repository is never deleted.
 pub fn retarget(opts: &RetargetOptions) -> Result<BootstrapReport> {
@@ -657,25 +722,26 @@ pub fn retarget(opts: &RetargetOptions) -> Result<BootstrapReport> {
         "Deliberate rebind of the fleet repository (migration)",
     );
 
-    let new_path = match &opts.to {
-        RepoTarget::Path(p) => p.clone(),
-        RepoTarget::Url(u) => bail!(
-            "external repository target `{u}` needs connection setup first: \
-             deploy key / PAT support lands as `ami gitops connect` (Task 0016). \
-             Nothing was changed."
-        ),
-    };
-    if opts.node_ip.is_empty() {
-        bail!("node IP is required for the LocalBare SSH remote (pass --node-ip)");
+    remote::require_connectable(&opts.to)?;
+    if let RepoTarget::Url(u) = &opts.to {
+        knownhosts::resolve(u, opts.known_hosts.as_deref())?;
     }
-    validate_host(&opts.node_ip, "node IP")?;
+    if matches!(opts.to, RepoTarget::Path(_)) {
+        if opts.node_ip.is_empty() {
+            bail!("node IP is required for the LocalBare SSH remote (pass --node-ip)");
+        }
+        validate_host(&opts.node_ip, "node IP")?;
+    }
 
     let state = GitopsState::load(&GitopsState::default_path())?.context(
         "cluster is not GitOps-bound yet — run `ami gitops bootstrap` first \
          (retarget rebinds an existing binding)",
     )?;
     let current = state.repo_target();
-    let desired_remote = LocalBare::remote_url_for(&opts.node_ip, local_bare::GIT_USER, &new_path);
+    let desired_remote = match &opts.to {
+        RepoTarget::Path(p) => LocalBare::remote_url_for(&opts.node_ip, local_bare::GIT_USER, p),
+        RepoTarget::Url(u) => u.clone(),
+    };
     let existing = flux::existing_gitrepository_url();
 
     // Idempotent no-op: same target and the cluster already bound to its URL
@@ -712,14 +778,15 @@ pub fn retarget(opts: &RetargetOptions) -> Result<BootstrapReport> {
             .unwrap_or(false);
         if old_has_history && !new_has_history {
             bail!(
-                "the new repository {} has no history while the current \
-                 one ({current}) carries one (or cannot be verified). Rebinding \
+                "the new repository `{}` has no history while the current \
+                 one (`{current}`) carries one (or cannot be verified). Rebinding \
                  would make Flux prune every workload missing from the new tree. \
                  Either copy the history first — \
-                 `git --git-dir {current} push --mirror {}` — or pass \
-                 `--seed-fresh` to deliberately start from the infrastructure seed.",
-                new_path.display(),
-                new_path.display()
+                 `git clone --mirror {current} tmp && git -C tmp push --mirror {}` — \
+                 or pass `--seed-fresh` to deliberately start from the \
+                 infrastructure seed.",
+                opts.to,
+                opts.to
             );
         }
     }
@@ -730,10 +797,16 @@ pub fn retarget(opts: &RetargetOptions) -> Result<BootstrapReport> {
             path_in_repo: format!("clusters/{}", state.cluster_id),
             cluster_id: state.cluster_id.clone(),
         };
-        let provider: Box<dyn GitProvider> = Box::new(LocalBare::new(LocalBareConfig {
-            repo_path: new_path,
-            ..LocalBareConfig::production(&opts.node_ip)
-        }));
+        let provider: Box<dyn GitProvider> = match &opts.to {
+            RepoTarget::Path(p) => Box::new(LocalBare::new(LocalBareConfig {
+                repo_path: p.clone(),
+                ..LocalBareConfig::production(&opts.node_ip)
+            })),
+            RepoTarget::Url(u) => Box::new(RemoteSshProvider::new(RemoteSshConfig::production(
+                u.clone(),
+                opts.known_hosts.clone(),
+            ))),
+        };
         return dry_run_report(&spec, provider.as_ref());
     }
 
@@ -791,6 +864,7 @@ pub fn retarget(opts: &RetargetOptions) -> Result<BootstrapReport> {
         dry_run: false,
         wait_ready: opts.wait_ready,
         allow_rebind: true,
+        known_hosts: opts.known_hosts.clone(),
     })?;
     Ok(report)
 }

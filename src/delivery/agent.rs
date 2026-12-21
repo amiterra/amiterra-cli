@@ -139,14 +139,25 @@ pub struct RepoWriter {
 }
 
 impl RepoWriter {
-    /// Writer for a parsed repo target (path → LocalBare, URL → Task 0016 stub).
+    /// Writer for a parsed repo target (path → LocalBare, ssh URL → remote
+    /// transport) with production credentials.
     pub fn new(target: RepoTarget, branch: String) -> Self {
         Self::with_git(target, branch, "git".to_string())
     }
 
     /// Same, with an explicit `git` binary (test/production seam).
     pub fn with_git(target: RepoTarget, branch: String, git_bin: String) -> Self {
-        let transport = super::repo::transport_for(&target, &git_bin);
+        Self::with_creds(target, branch, git_bin, super::repo::RepoCreds::production())
+    }
+
+    /// Same, with explicit ssh credentials (test seam for remote targets).
+    pub fn with_creds(
+        target: RepoTarget,
+        branch: String,
+        git_bin: String,
+        creds: super::repo::RepoCreds,
+    ) -> Self {
+        let transport = super::repo::transport_for(&target, &git_bin, &creds);
         Self {
             target,
             branch,
@@ -191,21 +202,21 @@ impl RepoWriter {
         self.transport.head(&self.branch)
     }
 
-    /// Read a file at HEAD (None when absent).
+    /// Read a file at the tracked branch head (None when absent).
     pub fn read_file(&self, rel: &str) -> Result<Option<String>> {
-        self.transport.read_file(rel)
+        self.transport.read_file(&self.branch, rel)
     }
 
-    /// True when the path exists at HEAD.
+    /// True when the path exists at the tracked branch head.
     pub fn exists(&self, rel: &str) -> Result<bool> {
         Ok(self.read_file(rel)?.is_some())
     }
 
-    /// List tracked files at HEAD under `prefix` (sorted).
+    /// List tracked files at the tracked branch head under `prefix` (sorted).
     pub fn list_files(&self, prefix: &str) -> Result<Vec<String>> {
         let mut files: Vec<String> = self
             .transport
-            .list_files()?
+            .list_files(&self.branch)?
             .into_iter()
             .filter(|l| l.starts_with(prefix))
             .collect();
@@ -236,17 +247,9 @@ impl RepoWriter {
 
         let work = tempfile::tempdir().context("temp worktree")?;
         let work_s = work.path().to_string_lossy().to_string();
-        let source = self.transport.clone_source();
-        self.git(&[
-            "clone",
-            "--quiet",
-            "--branch",
-            &self.branch,
-            "--single-branch",
-            &source,
-            &work_s,
-        ])
-        .context("clone fleet repository")?;
+        self.transport
+            .clone_to(work.path(), &self.branch)
+            .context("clone fleet repository")?;
 
         let mut foreign_files: Vec<String> = Vec::new();
         let root_dir = work.path().join(root);
@@ -1166,13 +1169,32 @@ mod tests {
     }
 
     #[test]
-    fn url_target_refuses_writes_clearly() {
-        // V2 (Task 0013): a URL repo target without connection setup is one
-        // clear refusal — no panic, no partial commit.
+    fn url_target_without_credentials_fails_closed() {
+        // An ssh target whose key is rejected must surface an error before
+        // any commit — no panic, no partial writes (Task 0017 step 1).
         let w = test_world();
-        let writer = RepoWriter::new(
+        let dir = w.dir.path();
+        let deny_ssh = dir.join("deny-ssh");
+        std::fs::write(
+            &deny_ssh,
+            "#!/bin/sh\necho 'git@github.com: Permission denied (publickey).' >&2\nexit 255\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&deny_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let creds = super::super::repo::RepoCreds {
+            key: dir.join("no-such-key"),
+            known_hosts: dir.join("no-such-known-hosts"),
+            ssh_program: deny_ssh.to_string_lossy().into_owned(),
+        };
+        let writer = RepoWriter::with_creds(
             RepoTarget::parse("ssh://git@example.com/org/infra.git").unwrap(),
             "main".into(),
+            "git".into(),
+            creds,
         );
         let mut files = BTreeMap::new();
         files.insert("clusters/c0/topology.yaml".to_string(), "x".to_string());
@@ -1180,9 +1202,8 @@ mod tests {
             .commit(&files, "clusters/c0", &["topology.yaml".into()], "m")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("Task 0016"), "unexpected: {err}");
-        assert!(err.contains("Nothing was changed"), "unexpected: {err}");
-        assert!(writer.head().is_err());
+        assert!(err.contains("Permission denied"), "unexpected: {err}");
+        assert!(writer.head().is_err(), "auth failure is undetermined, not empty");
         // and the world repo is untouched
         assert!(w.writer().head().unwrap().is_some());
     }
@@ -1190,7 +1211,7 @@ mod tests {
     /// Transport stub standing in for a remote URL: clones/pushes against a
     /// scratch repo (so real git runs) but reports itself as a URL and records
     /// every push — proving commit/replace never inspects the target form
-    /// (Task 0013 DoD: "RepoWriter не знает о локальности").
+    /// (Task 0013 DoD: RepoWriter must not know about locality).
     #[derive(Debug)]
     struct UrlStubTransport {
         source: PathBuf,
@@ -1210,17 +1231,20 @@ mod tests {
         fn describe(&self) -> String {
             "ssh://git@stub.example/infra.git".to_string()
         }
-        fn clone_source(&self) -> String {
-            self.source.to_string_lossy().into_owned()
+        fn clone_to(&self, work: &Path, branch: &str) -> Result<()> {
+            self.local().clone_to(work, branch)
         }
         fn head(&self, branch: &str) -> Result<Option<String>> {
             self.local().head(branch)
         }
-        fn read_file(&self, rel: &str) -> Result<Option<String>> {
-            self.local().read_file(rel)
+        fn head_message(&self, branch: &str) -> Result<Option<String>> {
+            self.local().head_message(branch)
         }
-        fn list_files(&self) -> Result<Vec<String>> {
-            self.local().list_files()
+        fn read_file(&self, branch: &str, rel: &str) -> Result<Option<String>> {
+            self.local().read_file(branch, rel)
+        }
+        fn list_files(&self, branch: &str) -> Result<Vec<String>> {
+            self.local().list_files(branch)
         }
         fn push(&self, work: &Path, branch: &str) -> Result<()> {
             self.pushes.lock().unwrap().push(branch.to_string());

@@ -18,12 +18,15 @@ pub enum GitopsCommand {
     /// Enable the GitOps layer: install Flux and bind it to the Git repository (idempotent converge)
     #[command(visible_alias = "bootstrap")]
     Apply {
-        /// Repository URL (external providers need `ami gitops connect`, Task 0016)
+        /// Repository URL (ssh:// with deploy keys; https needs PAT — Task 0016 remainder)
         #[arg(long, value_name = "URL", conflicts_with = "path")]
         git: Option<String>,
         /// Repository filesystem path (LocalBare target; default: the converged one)
         #[arg(long, value_name = "PATH", conflicts_with = "git")]
         path: Option<String>,
+        /// SSH known-hosts file for non-pinned hosts (github.com is pinned in the binary)
+        #[arg(long, value_name = "FILE")]
+        known_hosts: Option<std::path::PathBuf>,
         /// Branch tracked by Flux
         #[arg(long, default_value = DEFAULT_BRANCH)]
         branch: String,
@@ -45,9 +48,12 @@ pub enum GitopsCommand {
     },
     /// Rebind the cluster to another repository target (deliberate migration, Design 0020 §9)
     Retarget {
-        /// New repository target: absolute path or git URL
+        /// New repository target: absolute path or ssh:// URL
         #[arg(long, value_name = "URL-OR-PATH")]
         to: String,
+        /// SSH known-hosts file for non-pinned hosts (github.com is pinned in the binary)
+        #[arg(long, value_name = "FILE")]
+        known_hosts: Option<std::path::PathBuf>,
         /// Node IP used in the LocalBare SSH remote
         #[arg(long)]
         node_ip: Option<String>,
@@ -106,6 +112,7 @@ pub fn handle_gitops(args: GitopsArgs) -> Result<()> {
         GitopsCommand::Apply {
             git,
             path,
+            known_hosts,
             branch,
             cluster_id,
             node_ip,
@@ -124,12 +131,14 @@ pub fn handle_gitops(args: GitopsArgs) -> Result<()> {
                 dry_run,
                 wait_ready: !no_wait,
                 allow_rebind: false,
+                known_hosts,
             };
             bootstrap(&opts)?;
             Ok(())
         }
         GitopsCommand::Retarget {
             to,
+            known_hosts,
             node_ip,
             seed_fresh,
             yes,
@@ -145,6 +154,7 @@ pub fn handle_gitops(args: GitopsArgs) -> Result<()> {
                 yes,
                 dry_run,
                 wait_ready: !no_wait,
+                known_hosts,
             })?;
             Ok(())
         }

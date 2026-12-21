@@ -214,7 +214,7 @@ fn parse_remote_url(scheme: &str, rest: &str) -> Result<String> {
         if user.contains(':') {
             bail!(
                 "repository URL must not embed credentials (user:password@...) — \
-                 deploy keys / tokens are configured by `ami gitops connect` (Task 0016)"
+                 deploy keys are configured by `ami gitops bootstrap --git`)"
             );
         }
         if scheme == "https" || scheme == "http" {
@@ -222,7 +222,7 @@ fn parse_remote_url(scheme: &str, rest: &str) -> Result<String> {
             // logs; https URLs must never carry userinfo.
             bail!(
                 "repository URL must not embed userinfo on {scheme}:// — \
-                 configure the token via `ami gitops connect` (Task 0016)"
+                 configure the credential via `ami gitops bootstrap --git` (ssh deploy keys)"
             );
         }
     }

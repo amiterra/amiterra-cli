@@ -188,36 +188,44 @@ remains as a compat alias of `ami tune apply --layer host`.)
 
 == `ami gitops`
 
-Opt-in GitOps bootstrap: local Git repository, read-only deploy key, Flux
-controllers (vendored and checksum-pinned), and the binding between them.
+Opt-in GitOps bootstrap: fleet Git repository (local bare or an ssh remote),
+deploy keys, Flux controllers (vendored and checksum-pinned), and the binding
+between them.
 
 [source,bash]
 ----
 sudo ami gitops apply --node-ip <node-ip>
 sudo ami gitops apply --path /var/lib/amiterra/git/infra.git
-sudo ami gitops apply --dry-run
-sudo ami gitops retarget --to /srv/git/infra.git
+sudo ami gitops apply --git ssh://git@github.com/acme/infra.git
+sudo ami gitops apply --git ssh://git@gitlab.internal/acme/infra.git --known-hosts ./gitlab-host-keys
+sudo ami gitops retarget --to ssh://git@github.com/acme/infra.git
 sudo ami gitops status
 sudo ami gitops status --json
 ----
 
-Key flags of `apply`: `--node-ip` (required for the local provider), `--path`
-(fleet repository filesystem path — the LocalBare target, default
-`/var/lib/amiterra/git/infra.git`), `--git` (repository URL; external providers
-need `ami gitops connect`, Task 0016 — a URL today fails with that clear
-refusal before touching anything), `--branch`, `--cluster-id`, `--no-wait`,
-`--dry-run`, `--yes`. (`bootstrap` is accepted as an alias of `apply`.)
+Key flags of `apply`: `--path` (fleet repository filesystem path — the
+LocalBare target, default `/var/lib/amiterra/git/infra.git`), `--git` (ssh
+repository URL; `https://` needs PAT support — not yet, `git://` is read-only),
+`--known-hosts <file>` (SSH host keys for hosts not pinned in the binary —
+`github.com` / `ssh.github.com` are pinned from GitHub's published keys;
+zero-TOFU: host keys are never fetched at runtime), `--node-ip` (required for
+the local provider), `--branch`, `--cluster-id`, `--no-wait`, `--dry-run`,
+`--yes`. (`bootstrap` is accepted as an alias of `apply`.)
+
+For an ssh remote the bootstrap generates *two* deploy keys and prints them
+for the repository's Deploy-keys settings: a read-only key for Flux and a
+read-write key for the agent (least privilege — the Flux secret never grants
+push). Private keys are generated on the node, stored `0600`, and never leave
+it. After adding both keys, the converge re-run resumes where it stopped.
 
 `ami gitops retarget --to <url-or-path>` deliberately rebinds a bound cluster
-to another repository target (migration). It refuses external URLs until
-`ami gitops connect` exists, never deletes the old repository, and requires
-`--seed-fresh` to start from the infrastructure seed when the current
-repository carries history — otherwise Flux would prune whatever the new tree
-does not contain.
+to another repository target (migration). It never deletes the old repository,
+and requires `--seed-fresh` to start from the infrastructure seed when the
+current repository carries history — otherwise Flux would prune whatever the
+new tree does not contain.
 
-* Idempotent: re-running converges and reports what already matches.
-* The private key is generated on the node and never leaves it; Flux gets
-  read-only access (`git-upload-pack` only).
+* Idempotent: re-running converges and reports what already matches (including
+  after intent or human commits in the repository).
 * `status` probes live Flux sync state from the cluster, not a cached file,
   and shows the resolved repository target.
 * On `local-bare` the repository lives only on this node — `status` reminds you

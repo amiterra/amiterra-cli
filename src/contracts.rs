@@ -231,8 +231,8 @@ pub fn registry() -> Vec<Contract> {
             section: S::Gitops,
             title: "Fleet repository target (URL or path)",
             value: "/absolute/path (LocalBare default) or ssh://user@host/path / \
-                    https://host/path / git://host/path / file:///absolute/path — remote \
-                    URLs connect via `ami gitops connect` (Task 0016)"
+                    https://host/path / git://host/path / file:///absolute/path — \
+                    ssh URLs connect via `ami gitops bootstrap --git` (deploy keys)"
                 .to_string(),
             stability: St::Stable,
             since: "0.2",
@@ -281,6 +281,23 @@ pub fn registry() -> Vec<Contract> {
             since: "0.1",
             source: "gitops/state.rs::STATE_PATH",
             notes: "Recorded at `ami gitops bootstrap`",
+        },
+        Contract {
+            id: "gitops-deploy-keys",
+            section: S::Gitops,
+            title: "Deploy key material and pinned known-hosts (node-local)",
+            value: format!(
+                "{}, {}, {}",
+                gitops::keys::PRIVATE_KEY_PATH,
+                gitops::keys::AGENT_PRIVATE_KEY_PATH,
+                gitops::knownhosts::KNOWN_HOSTS_PATH
+            ),
+            stability: St::Stable,
+            since: "0.2",
+            source: "gitops/keys.rs::*, gitops/knownhosts.rs::KNOWN_HOSTS_PATH",
+            notes: "Private keys 0600, never leave the node; Flux key is \
+                    read-only, the agent key writes; known-hosts is pinned \
+                    (zero-TOFU)",
         },
         Contract {
             id: "gitops-flux-namespace",

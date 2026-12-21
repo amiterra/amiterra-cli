@@ -22,6 +22,14 @@ pub const PRIVATE_KEY_PATH: &str = "/var/lib/amiterra/gitops/flux-deploy-key";
 pub const PUBLIC_KEY_PATH: &str = "/var/lib/amiterra/gitops/flux-deploy-key.pub";
 /// Comment recorded in the public key for provider UIs.
 pub const KEY_COMMENT: &str = "amiterra-flux-readonly";
+/// Private write key of the agent — pushes to external repository targets
+/// (0600, never leaves the node). LocalBare does not need it: there the
+/// write channel is the filesystem path itself.
+pub const AGENT_PRIVATE_KEY_PATH: &str = "/var/lib/amiterra/gitops/agent-write-key";
+/// Public half of [`AGENT_PRIVATE_KEY_PATH`] (0644).
+pub const AGENT_PUBLIC_KEY_PATH: &str = "/var/lib/amiterra/gitops/agent-write-key.pub";
+/// Comment recorded in the agent's public key for provider UIs.
+pub const AGENT_KEY_COMMENT: &str = "amiterra-agent-write";
 
 /// A locally generated OpenSSH deploy key pair.
 pub struct DeployKey {
@@ -31,10 +39,18 @@ pub struct DeployKey {
     pub public_line: String,
     /// SHA256 fingerprint for operator verification (never the key material itself).
     pub fingerprint: String,
+    /// Key comment (`amiterra-flux-readonly` / `amiterra-agent-write`) —
+    /// the label shown in provider UIs to tell the two deploy keys apart.
+    pub comment: String,
 }
 
 /// Generate a fresh ed25519 key pair at `private_path` (plus `.pub`).
 pub fn generate(private_path: &Path) -> Result<DeployKey> {
+    generate_commented(private_path, KEY_COMMENT)
+}
+
+/// Same as [`generate`] with an explicit key comment (shown in provider UIs).
+pub fn generate_commented(private_path: &Path, comment: &str) -> Result<DeployKey> {
     // Entropy from the OS, then construct the keypair without pulling `rsa`
     // (RUSTSEC-2023-0071) or other algorithm backends (ssh-key default features).
     let mut seed = [0u8; 32];
@@ -44,7 +60,7 @@ pub fn generate(private_path: &Path) -> Result<DeployKey> {
     let keypair = ssh_key::private::Ed25519Keypair::from_seed(&seed);
     let key = PrivateKey::new(
         ssh_key::private::KeypairData::Ed25519(keypair),
-        KEY_COMMENT,
+        comment,
     )
     .context("ed25519 key construction failed")?;
     write_key_pair(private_path, &key)
@@ -85,9 +101,11 @@ pub fn write_key_pair(private_path: &Path, key: &PrivateKey) -> Result<DeployKey
             .with_context(|| format!("failed to chmod {}", private_path.display()))?;
     }
 
-    // Public key: plain OpenSSH line + comment.
+    // Public key: plain OpenSSH line + the key's own comment (the comment
+    // distinguishes the Flux read-only key from the agent write key in
+    // provider UIs — never stamp one key with another's label).
     let public_path = public_path_of(private_path);
-    let public_body = format!("{public_line} {KEY_COMMENT}\n");
+    let public_body = format!("{public_line} {}\n", key.comment());
     fs::write(&public_path, public_body)
         .with_context(|| format!("failed to write {}", public_path.display()))?;
 
@@ -95,6 +113,7 @@ pub fn write_key_pair(private_path: &Path, key: &PrivateKey) -> Result<DeployKey
         private_path: private_path.to_path_buf(),
         public_line,
         fingerprint,
+        comment: key.comment().to_string(),
     })
 }
 
@@ -130,11 +149,17 @@ pub fn load_existing(private_path: &Path) -> Result<DeployKey> {
         private_path: private_path.to_path_buf(),
         public_line,
         fingerprint,
+        comment: key.comment().to_string(),
     })
 }
 
 /// Ensure a deploy key exists at `private_path`; generate only when missing (G5).
 pub fn ensure(private_path: &Path) -> Result<DeployKey> {
+    ensure_commented(private_path, KEY_COMMENT)
+}
+
+/// Same as [`ensure`] with an explicit key comment for newly generated keys.
+pub fn ensure_commented(private_path: &Path, comment: &str) -> Result<DeployKey> {
     if private_path.exists() {
         println!(
             "  {}",
@@ -142,7 +167,7 @@ pub fn ensure(private_path: &Path) -> Result<DeployKey> {
         );
         return load_existing(private_path);
     }
-    generate(private_path)
+    generate_commented(private_path, comment)
 }
 
 fn public_path_of(private_path: &Path) -> PathBuf {
@@ -218,6 +243,22 @@ mod tests {
         let second = ensure(&priv_path).unwrap();
         assert_eq!(first.fingerprint, second.fingerprint);
         assert_eq!(first.public_line, second.public_line);
+    }
+
+    #[test]
+    fn generated_key_carries_its_own_comment() {
+        // The two deploy keys must be distinguishable in provider UIs: the
+        // agent write key's .pub must never claim to be the Flux key.
+        let dir = tempdir().unwrap();
+        let priv_path = dir.path().join("agent-write-key");
+        let key = generate_commented(&priv_path, AGENT_KEY_COMMENT).unwrap();
+        assert_eq!(key.comment, AGENT_KEY_COMMENT);
+        let pub_body = fs::read_to_string(public_path_of(&priv_path)).unwrap();
+        assert!(
+            pub_body.contains(AGENT_KEY_COMMENT),
+            "pub must carry its own comment: {pub_body}"
+        );
+        assert!(!pub_body.contains(KEY_COMMENT), "no foreign labels: {pub_body}");
     }
 
     #[test]

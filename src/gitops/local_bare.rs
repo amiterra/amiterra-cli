@@ -17,7 +17,7 @@ use super::keys::{DeployKey, authorized_keys_line, known_hosts_entry};
 use super::provider::{
     GitProvider, GitProviderKind, KeyAccess, ProvisionedRepo, RepoSpec, SeedCommit,
 };
-use super::seed::{self, SeedTree};
+use super::seed::SeedTree;
 
 /// System account owning the bare repository (login shell: git-shell).
 pub const GIT_USER: &str = "amiterra-git";
@@ -25,10 +25,6 @@ pub const GIT_USER: &str = "amiterra-git";
 pub const GIT_HOME: &str = "/var/lib/amiterra/git";
 /// Bare repository path (cluster infrastructure repo).
 pub const REPO_PATH: &str = "/var/lib/amiterra/git/infra.git";
-
-/// Commit-message marker making seed commits self-describing and idempotent:
-/// `seed_commit` skips work when HEAD already carries the desired tree hash.
-const SEED_MARKER_PREFIX: &str = "amiterra: seed infrastructure layer (tree-sha256:";
 
 /// `--receive-pack` override for local pushes: the spawned `git receive-pack`
 /// child must get `safe.directory` on ITS OWN command line (protected scope) —
@@ -91,17 +87,6 @@ impl LocalBare {
     /// Forced command pinning the deploy key to read-only fetch on one repo.
     pub fn forced_command(repo_path: &Path) -> String {
         format!("git-upload-pack '{}'", repo_path.to_string_lossy())
-    }
-
-    /// Seed commit message embedding the tree hash (idempotency marker).
-    pub fn seed_message(tree_hash: &str) -> String {
-        format!("{SEED_MARKER_PREFIX}{tree_hash})")
-    }
-
-    /// Parse a tree hash out of a seed commit message; None when not a seed.
-    pub fn parse_seed_marker(message: &str) -> Option<String> {
-        let rest = message.trim().strip_prefix(SEED_MARKER_PREFIX)?;
-        rest.strip_suffix(')').map(|h| h.to_string())
     }
 
     /// Locate ALL SSH host public key lines (one per key type).
@@ -373,92 +358,13 @@ impl GitProvider for LocalBare {
 
     fn seed_commit(&mut self, tree: &SeedTree, spec: &RepoSpec) -> Result<SeedCommit> {
         self.ensure_git_available()?;
-        let desired_hash = seed::tree_hash(tree);
-        let desired_msg = Self::seed_message(&desired_hash);
         // Seed must land on the branch Flux tracks, or the bind converges into a
-        // permanently broken sync.
-        let branch = spec.branch.as_str();
-
-        // Idempotent converge: if HEAD already carries the desired tree, do nothing.
-        let head_msg = self
-            .run_git(&[
-                "--git-dir",
-                &self.cfg.repo_path.to_string_lossy(),
-                "log",
-                "-1",
-                "--format=%s",
-                branch,
-            ])
-            .unwrap_or_default();
-        if head_msg == desired_msg {
-            let sha = self.run_git(&[
-                "--git-dir",
-                &self.cfg.repo_path.to_string_lossy(),
-                "rev-parse",
-                branch,
-            ])?;
-            return Ok(SeedCommit { sha, skipped: true });
-        }
-        if !head_msg.is_empty() && Self::parse_seed_marker(&head_msg).is_some() {
-            // History exists and is a seed commit, but for a different tree →
-            // continue and append a new seed commit on top (converge to desired).
-        } else if !head_msg.is_empty() {
-            bail!(
-                "Repository {} already has a history that was not created by amiterra \
-                 (HEAD: '{}'). Refusing to overwrite; use a fresh repository path \
-                 (`ami gitops retarget --to <path>`) or a repository amiterra seeded.",
-                self.cfg.repo_path.display(),
-                head_msg
-            );
-        }
-
-        // Seed via a temporary worktree, then push to the bare repo (no SSH
-        // key involved — filesystem path only).
-        let tmp = tempfile::tempdir().context("failed to create temp worktree")?;
-        self.run_git(&[
-            "init",
-            "--initial-branch=main",
-            &tmp.path().to_string_lossy(),
-        ])?;
-        seed::write_tree_to(tree, tmp.path())?;
-        let tmp_s = tmp.path().to_string_lossy().to_string();
-        self.run_git(&["-C", &tmp_s, "add", "-A"])?;
-        self.run_git(&[
-            "-C",
-            &tmp_s,
-            "-c",
-            "user.name=amiterra",
-            "-c",
-            "user.email=gitops@amiterra.local",
-            "commit",
-            "-m",
-            &desired_msg,
-        ])?;
-        let push_ref = format!("HEAD:{branch}");
-        // The receive-pack child gets safe.directory on its own command line —
-        // see receive_pack_override().
-        let receive_arg = format!(
-            "--receive-pack={}",
-            receive_pack_override(&self.cfg.repo_path)
+        // permanently broken sync — the shared converge handles that via `spec`.
+        let transport = crate::delivery::repo::LocalTransport::new(
+            self.cfg.repo_path.clone(),
+            self.cfg.git_bin.clone(),
         );
-        self.run_git(&[
-            "-C",
-            &tmp_s,
-            "push",
-            &receive_arg,
-            &self.cfg.repo_path.to_string_lossy(),
-            &push_ref,
-        ])?;
-        let sha = self.run_git(&[
-            "--git-dir",
-            &self.cfg.repo_path.to_string_lossy(),
-            "rev-parse",
-            branch,
-        ])?;
-        Ok(SeedCommit {
-            sha,
-            skipped: false,
-        })
+        super::provider::converge_seed(tree, spec, &transport, &self.cfg.git_bin)
     }
 
     fn describe(&self) -> super::provider::ProviderStatus {
@@ -474,6 +380,7 @@ impl GitProvider for LocalBare {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::seed;
     use crate::gitops::keys;
 
     fn test_cfg(repo_path: &Path) -> LocalBareConfig {
@@ -502,12 +409,12 @@ mod tests {
 
     #[test]
     fn seed_marker_roundtrip() {
-        let msg = LocalBare::seed_message("abc123");
+        let msg = seed::seed_message("abc123");
         assert_eq!(
-            LocalBare::parse_seed_marker(&msg).as_deref(),
+            seed::parse_seed_marker(&msg).as_deref(),
             Some("abc123")
         );
-        assert_eq!(LocalBare::parse_seed_marker("unrelated commit"), None);
+        assert_eq!(seed::parse_seed_marker("unrelated commit"), None);
     }
 
     #[test]

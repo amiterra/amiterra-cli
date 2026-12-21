@@ -74,7 +74,7 @@ topology commands use that cache by default.
 | `gitops/local_bare.rs::{GIT_USER,REPO_PATH}`
 
 | `gitops-repo-target`
-| /absolute/path (LocalBare default) or ssh://user@host/path / https://host/path / git://host/path / file:///absolute/path — remote URLs connect via `ami gitops connect` (Task 0016)
+| /absolute/path (LocalBare default) or ssh://user@host/path / https://host/path / git://host/path / file:///absolute/path — ssh URLs connect via `ami gitops bootstrap --git` (deploy keys)
 | stable
 | `gitops/target.rs::RepoTarget`
 
@@ -97,6 +97,11 @@ topology commands use that cache by default.
 | `/var/lib/amiterra/gitops/state.yaml`
 | stable
 | `gitops/state.rs::STATE_PATH`
+
+| `gitops-deploy-keys`
+| /var/lib/amiterra/gitops/flux-deploy-key, /var/lib/amiterra/gitops/agent-write-key, /var/lib/amiterra/gitops/repo-known-hosts
+| stable
+| `gitops/keys.rs::*`, `gitops/knownhosts.rs::KNOWN_HOSTS_PATH`
 
 | `gitops-flux-namespace`
 | `flux-system`

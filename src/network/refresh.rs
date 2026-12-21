@@ -342,6 +342,16 @@ pub fn run_step(step: &Step, ctx: &RefreshContext) -> Result<String> {
             let state_path = crate::gitops::state::GitopsState::default_path();
             let mut gs = crate::gitops::state::GitopsState::load(&state_path)?
                 .context("no gitops state — run `ami gitops bootstrap` first")?;
+            // The rewrite exists for LocalBare URLs (the node address is baked
+            // into them). A remote URL target carries its own host — rewriting
+            // it here would silently corrupt the binding.
+            if matches!(gs.repo_target(), crate::gitops::target::RepoTarget::Url(_)) {
+                bail!(
+                    "fleet repository target is a remote URL — it does not embed the \
+                     node address, nothing to rewrite; use `ami gitops retarget --to …` \
+                     to change the repository itself"
+                );
+            }
             let new_url = retarget_remote(&gs.remote_url, host)?;
             // Bare repo remote + known_hosts are maintained by gitops bootstrap;
             // here we re-point the stored URL and let bootstrap converge.

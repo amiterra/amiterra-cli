@@ -32,6 +32,21 @@ fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Commit-message marker making seed commits self-describing and idempotent:
+/// `converge_seed` skips work when HEAD already carries the desired tree hash.
+pub const SEED_MARKER_PREFIX: &str = "amiterra: seed infrastructure layer (tree-sha256:";
+
+/// Seed commit message embedding the tree hash (idempotency marker).
+pub fn seed_message(tree_hash: &str) -> String {
+    format!("{SEED_MARKER_PREFIX}{tree_hash})")
+}
+
+/// Parse a tree hash out of a seed commit message; None when not a seed.
+pub fn parse_seed_marker(message: &str) -> Option<String> {
+    let rest = message.trim().strip_prefix(SEED_MARKER_PREFIX)?;
+    rest.strip_suffix(')').map(|h| h.to_string())
+}
+
 /// Render the full seed tree for `spec`.
 ///
 /// Layout (0020 §3.2, poc-compatible):
