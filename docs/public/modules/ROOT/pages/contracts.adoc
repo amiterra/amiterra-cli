@@ -136,7 +136,7 @@ cluster and a broken one; `ami doctor` checks both.
 | ID | Value | Stability | Source
 
 | `versions-pins`
-| k3s `v1.37.1+k3s1`, Cilium chart `1.20.2`, Flux `2.10.0`, cert-manager `v1.16.2`, AmiSpec schema `1.0.0`
+| k3s `v1.37.1+k3s1`, Cilium chart `1.20.2`, Flux `2.10.0`, cert-manager `v1.22.0`, AmiSpec schema `1.0.0`
 | stable
 | installer constants (`ami version`)
 |===
