@@ -149,8 +149,25 @@ pub fn bootstrap_server_config(cert_pem: &str, key_pem: &str) -> Result<Arc<Serv
 /// Bootstrap client config (join-time, before any client certificate): the
 /// server chain must contain the CA whose SHA-256 equals the join pin.
 pub fn bootstrap_client_config(ca_sha256_hex: &str) -> Result<Arc<ClientConfig>> {
+    pinned_client_config(&[ca_sha256_hex.to_owned()], true)
+}
+
+/// Platform API client config (Design 0039 §4.2): the server chain must
+/// contain a CA whose SHA-256 is in `pins`; that CA becomes the only trust
+/// anchor. Platform server certificates carry no cluster identity, so the
+/// bootstrap verifier's cluster-subject check does not apply.
+pub fn platform_client_config(pins: &[String]) -> Result<Arc<ClientConfig>> {
+    anyhow::ensure!(
+        !pins.is_empty(),
+        "platform pinset is empty — refusing to trust an unpinned platform"
+    );
+    pinned_client_config(pins, false)
+}
+
+fn pinned_client_config(pins: &[String], check_cluster_identity: bool) -> Result<Arc<ClientConfig>> {
     let verifier = Arc::new(PinnedCaVerifier {
-        pin: ca_sha256_hex.to_ascii_lowercase(),
+        pins: pins.iter().map(|p| p.to_ascii_lowercase()).collect(),
+        check_cluster_identity,
         revoked: Arc::new(RevocationList::empty()),
     });
     let cfg = ClientConfig::builder_with_provider(provider())
@@ -333,18 +350,19 @@ impl ServerCertVerifier for ChannelServerAuth {
     }
 }
 
-/// Bootstrap-time verifier: accept only chains rooted at the CA whose
-/// SHA-256 equals the join pin (kubeadm-style discovery). The pinned CA is
+/// Bootstrap-time verifier: accept only chains rooted at a CA whose SHA-256
+/// equals the join pin (kubeadm-style discovery). The pinned CA is
 /// located in the server's chain and then used as a webpki trust anchor —
 /// no hand-rolled crypto.
 struct PinnedCaVerifier {
-    pin: String,
+    pins: Vec<String>,
+    check_cluster_identity: bool,
     revoked: Arc<RevocationList>,
 }
 
 impl fmt::Debug for PinnedCaVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PinnedCaVerifier").field("pin", &self.pin).finish()
+        f.debug_struct("PinnedCaVerifier").field("pins", &self.pins).finish()
     }
 }
 
@@ -360,7 +378,7 @@ impl ServerCertVerifier for PinnedCaVerifier {
         let pinned = intermediates
             .iter()
             .chain(std::iter::once(end_entity))
-            .find(|c| hex_sha256(c.as_ref()) == self.pin)
+            .find(|c| self.pins.contains(&hex_sha256(c.as_ref())))
             .ok_or(TlsError::InvalidCertificate(CertificateError::UnknownIssuer))?;
         let mut store = RootCertStore::empty();
         store
@@ -371,12 +389,14 @@ impl ServerCertVerifier for PinnedCaVerifier {
             .map_err(|_| TlsError::InvalidCertificate(CertificateError::BadEncoding))?;
         let verified =
             inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
-        let peer = parse_peer_identity(end_entity)
-            .map_err(|_| TlsError::InvalidCertificate(CertificateError::BadEncoding))?;
-        if self.revoked.is_revoked(&peer.serial) {
-            return Err(TlsError::InvalidCertificate(
-                CertificateError::ApplicationVerificationFailure,
-            ));
+        if self.check_cluster_identity {
+            let peer = parse_peer_identity(end_entity)
+                .map_err(|_| TlsError::InvalidCertificate(CertificateError::BadEncoding))?;
+            if self.revoked.is_revoked(&peer.serial) {
+                return Err(TlsError::InvalidCertificate(
+                    CertificateError::ApplicationVerificationFailure,
+                ));
+            }
         }
         Ok(verified)
     }
@@ -592,5 +612,70 @@ mod tests {
         let bad_pin = hex_sha256(b"not the ca");
         let client_cfg = bootstrap_client_config(&bad_pin).unwrap();
         assert!(handshake(server_cfg, client_cfg).await.is_err(), "wrong pin must fail");
+    }
+
+    /// Platform API servers present a CN-only certificate (no cluster O/OU):
+    /// the pinned verifier must accept it when the chain carries the pinned
+    /// CA, and refuse a wrong pin or a chain without the CA.
+    #[tokio::test]
+    async fn platform_pin_accepts_a_server_cert_without_cluster_identity() {
+        use rcgen::{
+            BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+            PKCS_ECDSA_P256_SHA256,
+        };
+
+        let ca_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params
+            .distinguished_name
+            .push(DnType::CommonName, "amiterra platform-ca");
+        ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let ca_cert = ca_params.clone().self_signed(&ca_key).unwrap();
+        let issuer = Issuer::new(ca_params, ca_key);
+
+        let srv_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut srv_params =
+            CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()]).unwrap();
+        srv_params
+            .distinguished_name
+            .push(DnType::CommonName, "channel.amiterra.io");
+        let srv_cert = srv_params.signed_by(&srv_key, &issuer).unwrap();
+
+        let server = |chain: &str| {
+            Arc::new(
+                ServerConfig::builder_with_provider(provider())
+                    .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(
+                        parse_cert_chain(chain).unwrap(),
+                        parse_private_key(&srv_key.serialize_pem()).unwrap(),
+                    )
+                    .unwrap(),
+            )
+        };
+
+        let pin = hex_sha256(ca_cert.der().as_ref());
+        let full_chain = format!("{}{}", srv_cert.pem(), ca_cert.pem());
+        let client_cfg = platform_client_config(&[pin.clone()]).unwrap();
+        assert!(
+            handshake(server(&full_chain), client_cfg).await.is_ok(),
+            "pinned CA in the chain must connect"
+        );
+
+        let client_cfg = platform_client_config(&[hex_sha256(b"not the ca")]).unwrap();
+        assert!(
+            handshake(server(&full_chain), client_cfg).await.is_err(),
+            "wrong pin must fail"
+        );
+
+        let client_cfg = platform_client_config(&[pin]).unwrap();
+        assert!(
+            handshake(server(&srv_cert.pem()), client_cfg).await.is_err(),
+            "a chain without the pinned CA must fail"
+        );
+
+        assert!(platform_client_config(&[]).is_err(), "empty pinset must refuse");
     }
 }

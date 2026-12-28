@@ -9,10 +9,14 @@
 //! - everything is **opt-in**: without explicit uplink configuration no
 //!   platform connection is ever opened.
 
+pub mod cli;
+pub mod config;
 pub mod daemon;
 pub mod ledger;
+pub mod platform;
 pub mod protocol;
 pub mod session;
+pub mod status;
 
 /// Key expressions of the uplink (Task 0012 §3.5). Built centrally so the
 /// tenant/agent isolation rule cannot drift.

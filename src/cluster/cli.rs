@@ -70,7 +70,7 @@ pub fn state_dir() -> PathBuf {
     }
 }
 
-fn is_system_install() -> bool {
+pub fn is_system_install() -> bool {
     // Explicit path check (not prefix abuse); user can override via env.
     if std::env::var_os("AMITERRA_SYSTEM_STATE").is_some() {
         return true;

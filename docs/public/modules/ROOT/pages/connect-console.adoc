@@ -19,9 +19,39 @@ unless you opt in.
 
 == Enabling it
 
-Enrollment is explicit: when you connect a node to the console, you receive
-the platform fingerprint and the node certificate to install. Until then the
-node keeps working fully offline — the console is additive, never required.
+Enrollment is explicit and takes one command on the control-plane node:
+
+[source,shell]
+----
+$ sudo ami console connect --code <CLAIM-CODE> --pin <PLATFORM-CA-SHA256>
+----
+
+* `<CLAIM-CODE>` — a one-time code from the console. It is valid for minutes
+  and bound to your tenant and cluster name.
+* `--pin` — SHA-256 fingerprint of the platform CA, shown by the console.
+  The node refuses to talk to a platform it cannot pin; the pin is
+  remembered afterwards.
+
+The node generates its key locally (it never leaves the node), sends a
+certificate request with the code, stores the issued certificate with mode
+0600 and verifies that the channel is up before reporting success. Until
+then the node keeps working fully offline — the console is additive, never
+required.
+
+The running daemon picks the channel up within seconds. Inspect it any time:
+
+[source,shell]
+----
+$ ami channel status      # session, endpoints, lease, last failures — never secrets
+$ ami channel debug       # the same, plus the event journal and file locations
+----
+
+The certificate is renewed automatically at two thirds of its lifetime. An
+expired certificate or lease is reactivated by proof of possession of the
+node's key — a new code is needed only for a new cluster or after revocation.
+
+To disconnect, remove `/etc/amiterra/uplink.json` and restart the daemon;
+the node keeps working without the console.
 
 See also: xref:agent-channel.adoc[Cluster Agent Channel] (node-to-node),
 xref:safety.adoc[Safety & Reversibility].

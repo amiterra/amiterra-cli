@@ -156,6 +156,12 @@ async fn async_main() -> anyhow::Result<()> {
         Some(Commands::Cluster { command }) => {
             cluster::cli::handle(command)?;
         }
+        Some(Commands::Console { command }) => {
+            cluster::uplink::cli::handle_console(command).await?;
+        }
+        Some(Commands::Channel { command }) => {
+            cluster::uplink::cli::handle_channel(command)?;
+        }
         Some(Commands::Agent { command }) => {
             cluster::cli::handle_agent(command)?;
         }

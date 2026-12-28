@@ -92,6 +92,18 @@ pub enum Commands {
         command: crate::cluster::cli::ClusterCommand,
     },
 
+    /// Platform console: enroll this cluster into the platform channel
+    Console {
+        #[command(subcommand)]
+        command: crate::cluster::uplink::cli::ConsoleCommand,
+    },
+
+    /// Platform channel state: session, endpoints, lease (never secrets)
+    Channel {
+        #[command(subcommand)]
+        command: crate::cluster::uplink::cli::ChannelCommand,
+    },
+
     /// Agent channel diagnostics: toggle DEBUG traces without restarting the service
     Agent {
         #[command(subcommand)]
@@ -450,6 +462,39 @@ mod tests {
         assert!(matches!(
             parse(&["versions"]).command,
             Some(Commands::Version(_))
+        ));
+    }
+
+    #[test]
+    fn console_connect_and_channel_status_parse() {
+        use crate::cluster::uplink::cli::{ChannelCommand, ConsoleCommand};
+        let v = parse(&["console", "connect", "--code", "ABC", "--pin", "ab"]);
+        let Some(Commands::Console { command }) = v.command else {
+            panic!("expected console");
+        };
+        let ConsoleCommand::Connect { code, pin, .. } = command;
+        assert_eq!(code.expose(), "ABC");
+        assert_eq!(pin.as_deref(), Some("ab"));
+        // The claim code is the only required argument (Design 0039 §4.2).
+        assert!(matches!(
+            parse(&["console", "connect", "--code", "ABC"]).command,
+            Some(Commands::Console { .. })
+        ));
+        assert!(
+            Cli::try_parse_from(["amiterra", "console", "connect"]).is_err(),
+            "connect without --code must not parse"
+        );
+
+        let v = parse(&["channel", "status", "--json"]);
+        let Some(Commands::Channel { command }) = v.command else {
+            panic!("expected channel");
+        };
+        assert!(matches!(command, ChannelCommand::Status { json: true }));
+        assert!(matches!(
+            parse(&["channel", "debug"]).command,
+            Some(Commands::Channel {
+                command: ChannelCommand::Debug
+            })
         ));
     }
 

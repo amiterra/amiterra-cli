@@ -44,6 +44,7 @@ pub struct UplinkSession {
     agent_epoch: u64,
     seq: u64,
     commands: mpsc::Receiver<Vec<u8>>,
+    queue: std::sync::Arc<std::sync::Mutex<BoundedQueue<Vec<u8>>>>,
     _command_task: tokio::task::AbortHandle,
 }
 
@@ -95,8 +96,7 @@ impl UplinkSession {
             .map_err(|e| anyhow::anyhow!("subscribe commands: {e}"))?;
         let (tx, rx) = mpsc::channel::<Vec<u8>>(256);
         let queue = std::sync::Arc::new(std::sync::Mutex::new(BoundedQueue::new(256)));
-        let pump = std::sync::Arc::clone(&queue);
-        let task = tokio::spawn(async move {
+        let pump = std::sync::Arc::clone(&queue);        let task = tokio::spawn(async move {
             use std::time::Duration;
             let mut flush = tokio::time::interval(Duration::from_millis(50));
             loop {
@@ -133,8 +133,21 @@ impl UplinkSession {
             agent_epoch,
             seq: 0,
             commands: rx,
+            queue,
             _command_task: task.abort_handle(),
         })
+    }
+
+    /// Commands staged but not yet handed to the caller.
+    pub fn queue_depth(&self) -> u32 {
+        self.queue.lock().expect("queue poisoned").metrics_depth()
+    }
+
+    /// Whether the session currently holds a link to the pool router.
+    /// Zenoh re-establishes a lost link on its own; this reports the truth
+    /// for `ami channel status` instead of assuming the link is up.
+    pub async fn linked(&self) -> bool {
+        self.session.info().routers_zid().await.next().is_some()
     }
 
     /// Next raw command frame (decode with [`super::protocol::decode_command`]).
@@ -418,6 +431,8 @@ mod tests {
 
         let cfg = test_config(&fx);
         let mut agent = UplinkSession::open(&cfg, 7).await.expect("uplink opens");
+        assert!(agent.linked().await, "session must hold a link to the router");
+        assert_eq!(agent.queue_depth(), 0);
 
         // Platform side: watch metrics + command-results; publish a command.
         let plat_metrics = platform

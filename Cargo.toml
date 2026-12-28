@@ -67,11 +67,14 @@ rustls = "0.23.49"
 tokio-rustls = "0.26.6"
 rustls-pki-types = "1.16.0"
 x509-parser = "0.18.1"
+# Platform channel proof-of-possession (Design 0039 §4.3): ECDSA P-256
+# signatures over the server nonce, the same key type the platform CA issues.
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 
 # Cluster channel wire format (Design 0037 R11): FlatBuffers + versioned schemas.
 flatbuffers = "25.12.19"
-# Certificate validity windows (rcgen's public time type).
-time = "0.3.55"
+# Certificate validity windows (rcgen's public time type) and RFC 3339 output.
+time = { version = "0.3.55", features = ["formatting"] }
 # Constant-time comparison for join-token verification (R22/R5).
 subtle = "2.6.1"
 
