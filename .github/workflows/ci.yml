@@ -18,6 +18,11 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Pinned so what CI tests is what a release builds. Bump in the PR that needs
+  # a newer amispec-core; keep the value identical in every workflow.
+  AMISPEC_CORE_REF: 9a7f9a7f267df49235f912eb0379e1d6345900c8
+
 jobs:
   test:
     name: test (${{ matrix.os }})
@@ -32,6 +37,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: amiterra/amispec-core
+          ref: ${{ env.AMISPEC_CORE_REF }}
           path: amispec-core
 
       - name: Checkout amiterra-cli
@@ -40,6 +46,23 @@ jobs:
           path: amiterra-cli
 
       # Sibling layout: amiterra-cli/ + amispec-core/ satisfies ../amispec-core
+
+      - name: Assert amispec-core pin is identical in every workflow
+        working-directory: amiterra-cli
+        run: |
+          python3 - <<'PY'
+          import glob, re, sys
+          pins, checkouts, pinned = set(), 0, 0
+          for path in sorted(glob.glob(".github/workflows/*.yml")):
+              text = open(path).read()
+              pins.update(re.findall(r"^\s*AMISPEC_CORE_REF:\s*(\S+)\s*$", text, re.M))
+              checkouts += len(re.findall(r"^\s*repository: amiterra/amispec-core\s*$", text, re.M))
+              pinned += len(re.findall(r"^\s*ref: .*env\.AMISPEC_CORE_REF\s*\}\}\s*$", text, re.M))
+          if checkouts != pinned or len(pins) != 1:
+              print(f"FAIL: amispec-core pin drift: pins={sorted(pins)} checkouts={checkouts} pinned={pinned}")
+              sys.exit(1)
+          print(f"OK: amispec-core pinned to {pins.pop()} in {pinned} checkouts")
+          PY
 
       - name: Install Rust (from rust-toolchain.toml)
         working-directory: amiterra-cli
