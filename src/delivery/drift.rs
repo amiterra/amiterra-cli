@@ -138,8 +138,13 @@ fn compare(
                 ));
             }
         }
-        let d_lbs: Vec<&str> = d.load_balancers.iter().map(|l| l.id.as_str()).collect();
-        let r_lbs: Vec<&str> = r.load_balancers.iter().map(|l| l.id.as_str()).collect();
+        // Order is not meaning: the tree may list the same balancers in
+        // another order than the topology — compare them as sets, like
+        // components above.
+        let mut d_lbs: Vec<&str> = d.load_balancers.iter().map(|l| l.id.as_str()).collect();
+        let mut r_lbs: Vec<&str> = r.load_balancers.iter().map(|l| l.id.as_str()).collect();
+        d_lbs.sort();
+        r_lbs.sort();
         if d_lbs != r_lbs {
             out.push(format!(
                 "cluster {}: loadBalancers declared {d_lbs:?}, tree {r_lbs:?}",
@@ -181,6 +186,28 @@ mod tests {
 
         let report = detect(&writer, &yaml).unwrap();
         assert!(!report.drifted, "{}", report.summary());
+    }
+
+    #[test]
+    fn balancer_order_is_not_drift_but_membership_is() {
+        let yaml = topology_yaml("app.example.io").replace(
+            "      - { id: main-l7, layer: l7-gateway, provider: cilium-envoy }",
+            "      - { id: main-l7, layer: l7-gateway, provider: cilium-envoy }\n      \
+             - { id: main-l4, layer: l4, provider: cilium-l4-bgp }",
+        );
+        let declared = amispec_schema::parse_topology(&yaml).unwrap();
+        let mut rebuilt = declared.clone();
+        rebuilt.clusters[0].load_balancers.reverse();
+
+        let mut out = Vec::new();
+        compare(&declared, &rebuilt, &mut out);
+        assert!(out.is_empty(), "order of loadBalancers is not drift: {out:?}");
+
+        rebuilt.clusters[0].load_balancers.pop();
+        let mut out = Vec::new();
+        compare(&declared, &rebuilt, &mut out);
+        assert_eq!(out.len(), 1, "a missing balancer is drift: {out:?}");
+        assert!(out[0].contains("loadBalancers"), "{out:?}");
     }
 
     #[test]

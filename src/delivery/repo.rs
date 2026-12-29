@@ -269,6 +269,10 @@ pub struct UrlTransport {
     git_bin: String,
     creds: RepoCreds,
     cache: std::sync::Mutex<Option<Snapshot>>,
+    /// Last `ls-remote` answer per branch with its age: a burst of reads
+    /// (one `ami topology diff` reads every file) must cost one round trip,
+    /// not one per file. `head()` and `push()` never trust it.
+    head_cache: std::sync::Mutex<Option<(String, Option<String>, std::time::Instant)>>,
     /// Set for non-ssh URLs: every operation fails with this message.
     scheme_refusal: Option<String>,
 }
@@ -289,6 +293,7 @@ impl UrlTransport {
             git_bin,
             creds,
             cache: std::sync::Mutex::new(None),
+            head_cache: std::sync::Mutex::new(None),
             scheme_refusal,
         }
     }
@@ -337,10 +342,27 @@ impl UrlTransport {
         }
     }
 
+    /// Head for read snapshots: `remote_head`, remembered for
+    /// [`HEAD_CACHE_TTL`]. Only reads use it — the write path asks
+    /// `head()` and pushes, which invalidate it.
+    fn snapshot_head(&self, branch: &str) -> Result<Option<String>> {
+        const HEAD_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut guard = self.head_cache.lock().expect("head cache poisoned");
+        if let Some((cached_branch, head, at)) = guard.as_ref()
+            && cached_branch == branch
+            && at.elapsed() < HEAD_CACHE_TTL
+        {
+            return Ok(head.clone());
+        }
+        let head = self.remote_head(branch)?;
+        *guard = Some((branch.to_owned(), head.clone(), std::time::Instant::now()));
+        Ok(head)
+    }
+
     /// Materialize (or reuse) a shallow snapshot of `branch`'s head.
     fn snapshot(&self, branch: &str) -> Result<std::sync::MutexGuard<'_, Option<Snapshot>>> {
         let mut guard = self.cache.lock().expect("snapshot cache poisoned");
-        let head = self.remote_head(branch)?;
+        let head = self.snapshot_head(branch)?;
         let want = format!("{branch}:{}", head.as_deref().unwrap_or_default());
         let fresh = matches!(&*guard, Some(s) if s.key == want);
         if !fresh {
@@ -449,6 +471,7 @@ impl RepoTransport for UrlTransport {
         let refspec = format!("HEAD:{branch}");
         self.git(&["-C", &work_s, "push", "--quiet", &self.url, &refspec])
             .context("push to fleet repository (single write channel)")?;
+        *self.head_cache.lock().expect("head cache poisoned") = None;
         Ok(())
     }
 }
@@ -550,6 +573,70 @@ mod tests {
         std::fs::create_dir_all(&clone_dir).unwrap();
         t.clone_to(&clone_dir, "main").unwrap();
         assert!(clone_dir.join("a.txt").exists(), "clone_to materializes the branch");
+    }
+
+    #[test]
+    fn a_burst_of_reads_costs_one_ls_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("infra.git");
+        git("git", &["init", "--bare", "--initial-branch=main", &repo.to_string_lossy()]).unwrap();
+        let t = url_transport(dir.path(), &repo);
+
+        let work = dir.path().join("w");
+        git("git", &["init", "--initial-branch=main", &work.to_string_lossy()]).unwrap();
+        for (name, body) in [("a.txt", "a"), ("b.txt", "b"), ("c.txt", "c")] {
+            std::fs::write(work.join(name), body).unwrap();
+        }
+        git("git", &["-C", &work.to_string_lossy(), "add", "-A"]).unwrap();
+        git("git", &["-C", &work.to_string_lossy(), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "1"]).unwrap();
+        t.push(&work, "main").unwrap();
+
+        // Count remote round trips: the fake ssh records every remote command.
+        // Both `ls-remote` and `clone` reach the remote as `git-upload-pack`.
+        let log = dir.path().join("ssh.log");
+        let script = dir.path().join("logging-ssh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nfor last; do :; done\necho \"$last\" >> {}\nexec /bin/sh -c \"$last\"\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let t = UrlTransport::new(
+            format!("ssh://git@fakehost{}", repo.to_string_lossy()),
+            "git".into(),
+            RepoCreds {
+                ssh_program: script.to_string_lossy().into_owned(),
+                ..creds_for(dir.path())
+            },
+        );
+
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            assert!(t.read_file("main", name).unwrap().is_some());
+        }
+        assert_eq!(t.list_files("main").unwrap().len(), 3);
+        let round_trips = |log: &Path| {
+            std::fs::read_to_string(log)
+                .unwrap()
+                .lines()
+                .filter(|l| l.contains("git-upload-pack"))
+                .count()
+        };
+        assert_eq!(
+            round_trips(&log),
+            2,
+            "five reads must share one ls-remote (plus one clone for the snapshot)"
+        );
+
+        // The write path never trusts the cache.
+        t.head("main").unwrap().expect("head");
+        assert_eq!(round_trips(&log), 3, "head() always asks the remote");
     }
 
     #[test]
